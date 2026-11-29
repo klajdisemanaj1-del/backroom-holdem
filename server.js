@@ -29,8 +29,8 @@ let db;
 function freshDb() {
   return {
     users: {}, sessions: {}, ledger: [], tables: {}, requests: {},
-    totals: { deposits: 0, withdrawals: 0 },
-    rake: { total: 0, byDay: {}, byTable: {}, recent: [] },
+    clubs: {},              // one club per admin: its own players, tables, chips and fees
+    rake: { byTable: {} },
     seq: { ledger: 0 }, created: Date.now()
   };
 }
@@ -111,6 +111,21 @@ const needAdmin = u => (needUser(u).role === 'admin' ? u : bad('Admins only.', 4
 const needPlayer = u => (needUser(u).role === 'player' ? u : bad('The admin account watches but does not play. Make yourself a player account to play.', 403));
 const pubUser = u => ({ id: u.id, username: u.username, role: u.role, wallet: u.wallet });
 
+/* ================= Clubs: every admin runs a separate club ================= */
+// A player belongs to the club of the admin who created them (u.club = that admin's id).
+// Tables, chips, fees and requests are only visible inside their own club.
+const clubOf = u => (u ? (u.role === 'admin' ? u.id : u.club) : null);
+function club(cid) {
+  if (!db.clubs[cid]) db.clubs[cid] = { deposits: 0, withdrawals: 0, rake: { total: 0, byDay: {}, recent: [] }, feeBase: 0, resets: [], bjHouse: 0 };
+  return db.clubs[cid];
+}
+const sameClub = (u, T) => !!T && !!clubOf(u) && T.club === clubOf(u);
+function myPlayer(admin, uid) {
+  const u = db.users[String(uid || '')];
+  if (!u || u.role !== 'player' || u.club !== admin.id) bad('No such player.', 404);
+  return u;
+}
+
 // Login throttling: 5 wrong passwords for one username locks it for 10 minutes.
 const fails = new Map();
 function locked(key) { const f = fails.get(key); return !!(f && f.until > Date.now()); }
@@ -138,14 +153,14 @@ function addLedger(e) {
 }
 function move(u, amount, type, extra) {
   u.wallet += amount;
-  addLedger(Object.assign({ type, uid: u.id, username: u.username, amount, bal: u.wallet }, extra));
+  addLedger(Object.assign({ type, uid: u.id, username: u.username, club: clubOf(u), amount, bal: u.wallet }, extra));
   dirty.users.add(u.id); schedule();
 }
 function recordRake(T, h) {
-  const r = db.rake, d = dayKey();
+  const r = club(T.club).rake, d = dayKey();
   r.total += h.rake;
   r.byDay[d] = (r.byDay[d] || 0) + h.rake;
-  r.byTable[T.id] = (r.byTable[T.id] || 0) + h.rake;
+  db.rake.byTable[T.id] = (db.rake.byTable[T.id] || 0) + h.rake;
   r.recent.push({ t: Date.now(), table: T.id, label: label(T), hand: h.id, pot: h.pot, fee: h.rake });
   if (r.recent.length > 2000) r.recent.splice(0, r.recent.length - 2000);
   dirty.admin = true;
@@ -156,7 +171,11 @@ const decks = new Map(); // dealt cards live only in server memory
 const deckOf = T => { if (!decks.has(T.id)) decks.set(T.id, { hid: -1, deck: [], holes: {} }); return decks.get(T.id); };
 const label = T => `NLH ${money(T.cfg.sb)}/${money(T.cfg.bb)}`;
 const openTables = () => Object.values(db.tables).filter(T => T.status === 'open');
-function getOpenTable(id) { const T = db.tables[String(id || '')]; if (!T || T.status !== 'open') bad('That table is closed.', 404); return T; }
+function getOpenTable(id, u) {
+  const T = db.tables[String(id || '')];
+  if (!T || T.status !== 'open' || !sameClub(u, T)) bad('That table is closed.', 404);
+  return T;
+}
 const pendingFor = (tid, uid) => Object.values(db.requests).find(r => r.tid === tid && r.uid === uid);
 const seatReserved = (tid, seat) => Object.values(db.requests).find(r => r.tid === tid && r.kind === 'sit' && r.seat === seat);
 const seatOf = (T, uid) => T.state.seats.findIndex(s => s && s.pid === uid);
@@ -252,13 +271,13 @@ function createRequest(T, u, kind, seat, amount) {
   const r = { id: 'r' + newId(), tid: T.id, uid: u.id, kind, seat, amount, t: Date.now() };
   db.requests[r.id] = r;
   dirty.admin = true; dirty.tables.add(T.id); save(); schedule();
-  notifyAdmins(`${u.username} asks to ${kind === 'sit' ? 'buy in' : 'add'} ${money(amount)} at ${label(T)}`);
+  notifyAdmin(T.club, `${u.username} asks to ${kind === 'sit' ? 'buy in' : 'add'} ${money(amount)} at ${label(T)}`);
   return r;
 }
 
 /* ================= Views (each player only ever receives their own cards) ================= */
 function tableView(T, u) {
-  if (!T || T.status !== 'open') return { closed: true, id: T ? T.id : null };
+  if (!T || T.status !== 'open' || !sameClub(u, T)) return { closed: true, id: T ? T.id : null };
   const S = T.state, P = deckOf(T), h = S.h, now = Date.now();
   const isAdmin = u.role === 'admin', mi = seatOf(T, u.id);
   const seats = S.seats.map((s, i) => {
@@ -300,48 +319,53 @@ function tableView(T, u) {
 function lobbyFor(u) {
   return {
     me: pubUser(u),
-    tables: openTables().sort((a, b) => a.created - b.created).map(T => ({
+    tables: openTables().filter(T => sameClub(u, T)).sort((a, b) => a.created - b.created).map(T => ({
       id: T.id, label: label(T), cfg: pubCfg(T.cfg), endsAt: T.endsAt, closing: !!T.closing,
       seated: T.state.seats.filter(Boolean).length, playing: E.live(T.state),
       mine: seatOf(T, u.id) >= 0, pending: !!pendingFor(T.id, u.id)
     }))
   };
 }
-function overview() {
-  const users = Object.values(db.users);
+function overview(admin) {
+  const cid = admin.id, c = club(cid);
+  const users = Object.values(db.users).filter(u => u.role === 'player' && u.club === cid);
+  const tables = Object.values(db.tables).filter(T => T.club === cid);
   const onTable = {}, at = {};
   let tableChips = 0;
-  for (const T of openTables()) T.state.seats.forEach(s => {
+  for (const T of tables) if (T.status === 'open') T.state.seats.forEach(s => {
     if (!s) return;
     const v = s.stack + s.tot;
     onTable[s.pid] = (onTable[s.pid] || 0) + v; tableChips += v;
     (at[s.pid] = at[s.pid] || []).push(label(T));
   });
   const wallets = users.reduce((a, u) => a + u.wallet, 0);
-  const issued = db.totals.deposits - db.totals.withdrawals;
+  const issued = c.deposits - c.withdrawals;
   const days = [];
-  for (let k = 13; k >= 0; k--) { const d = dayKey(Date.now() - k * 864e5); days.push({ day: d, amt: db.rake.byDay[d] || 0 }); }
+  for (let k = 13; k >= 0; k--) { const d = dayKey(Date.now() - k * 864e5); days.push({ day: d, amt: c.rake.byDay[d] || 0 }); }
   return {
     totals: {
-      deposits: db.totals.deposits, withdrawals: db.totals.withdrawals, issued, wallets, tables: tableChips,
-      rake: db.rake.total, today: db.rake.byDay[dayKey()] || 0, oldBj: db.totals.bjHouse || 0,
-      balanced: issued === wallets + tableChips + db.rake.total + (db.totals.bjHouse || 0)
+      deposits: c.deposits, withdrawals: c.withdrawals, issued, wallets, tables: tableChips,
+      rake: c.rake.total - c.feeBase, rakeAll: c.rake.total, today: c.rake.byDay[dayKey()] || 0, oldBj: c.bjHouse || 0,
+      lastReset: c.resets.length ? c.resets[c.resets.length - 1].t : 0,
+      // A fee reset only zeroes the counters; the books always count every fee ever taken.
+      balanced: issued === wallets + tableChips + c.rake.total + (c.bjHouse || 0)
     },
-    users: users.filter(u => u.role === 'player').sort((a, b) => a.username.localeCompare(b.username)).map(u => ({
+    resets: c.resets.slice(-20).reverse(),
+    users: users.sort((a, b) => a.username.localeCompare(b.username)).map(u => ({
       id: u.id, username: u.username, wallet: u.wallet, onTable: onTable[u.id] || 0, at: at[u.id] || [],
       disabled: u.disabled, created: u.created, lastLogin: u.lastLogin, online: [...clients].some(c => c.uid === u.id)
     })),
-    requests: Object.values(db.requests).sort((a, b) => a.t - b.t).map(r => {
+    requests: Object.values(db.requests).filter(r => db.tables[r.tid] && db.tables[r.tid].club === cid).sort((a, b) => a.t - b.t).map(r => {
       const u = db.users[r.uid], T = db.tables[r.tid];
       return { id: r.id, kind: r.kind, seat: r.seat, amount: r.amount, t: r.t, username: u ? u.username : '?', wallet: u ? u.wallet : 0, label: T ? label(T) : '?' };
     }),
-    tables: Object.values(db.tables).sort((a, b) => b.created - a.created).slice(0, 40).map(T => ({
+    tables: tables.sort((a, b) => b.created - a.created).slice(0, 40).map(T => ({
       id: T.id, label: label(T), cfg: pubCfg(T.cfg), status: T.status, closing: !!T.closing, endsAt: T.endsAt,
       created: T.created, closedAt: T.closedAt || 0, hands: T.hands || 0, rake: db.rake.byTable[T.id] || 0,
       players: T.state.seats.filter(Boolean).map(s => ({ name: s.uname, stack: s.stack + s.tot }))
     })),
     rakeDays: days,
-    rakeRecent: db.rake.recent.slice(-80).reverse()
+    rakeRecent: c.rake.recent.slice(-80).reverse()
   };
 }
 
@@ -369,12 +393,12 @@ function flushOut() {
   if (dirty.lobby) setTimeout(schedule, 850);
 }
 function notify(uid, msg) { for (const c of clients) if (c.uid === uid) sendTo(c, 'note', { msg }); }
-function notifyAdmins(msg) { for (const c of clients) { const u = db.users[c.uid]; if (u && u.role === 'admin') sendTo(c, 'note', { msg }); } }
+function notifyAdmin(cid, msg) { for (const c of clients) if (c.uid === cid) sendTo(c, 'note', { msg }); }
 function stream(req, res, url) {
   const u = userOf(req);
   if (!u) { res.writeHead(401, { 'Content-Type': 'text/plain' }); return res.end('Please log in.'); }
   const tid = url.searchParams.get('t');
-  const T = tid && db.tables[tid] && db.tables[tid].status === 'open' ? db.tables[tid] : null;
+  const T = tid && db.tables[tid] && db.tables[tid].status === 'open' && sameClub(u, db.tables[tid]) ? db.tables[tid] : null;
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   res.write('retry: 2000\n\n');
   const c = { id: ++clientSeq, res, uid: u.id, tid: T ? T.id : null };
@@ -425,7 +449,7 @@ GET['/api/my/ledger'] = ({ user }) => {
 };
 
 POST['/api/table/sit'] = ({ user, body }) => {
-  const u = needPlayer(user), T = getOpenTable(body.tid);
+  const u = needPlayer(user), T = getOpenTable(body.tid, u);
   if (T.closing) bad('This table is closing.');
   const seat = Number(body.seat);
   if (!Number.isInteger(seat) || seat < 0 || seat >= T.cfg.size) bad('Pick a seat.');
@@ -441,7 +465,7 @@ POST['/api/table/sit'] = ({ user, body }) => {
   return { ok: true };
 };
 POST['/api/table/add'] = ({ user, body }) => {
-  const u = needPlayer(user), T = getOpenTable(body.tid);
+  const u = needPlayer(user), T = getOpenTable(body.tid, u);
   const amount = cents(body.amount);
   const i = seatOf(T, u.id);
   if (i < 0) bad("You're not seated at this table.");
@@ -454,12 +478,12 @@ POST['/api/table/add'] = ({ user, body }) => {
   return { ok: true };
 };
 POST['/api/table/cancel'] = ({ user, body }) => {
-  const u = needPlayer(user), T = getOpenTable(body.tid), r = pendingFor(T.id, u.id);
+  const u = needPlayer(user), T = getOpenTable(body.tid, u), r = pendingFor(T.id, u.id);
   if (r) { delete db.requests[r.id]; dirty.admin = true; dirty.tables.add(T.id); save(); schedule(); }
   return { ok: true };
 };
 POST['/api/table/act'] = ({ user, body }) => {
-  const u = needPlayer(user), T = getOpenTable(body.tid), S = T.state;
+  const u = needPlayer(user), T = getOpenTable(body.tid, u), S = T.state;
   const i = seatOf(T, u.id);
   if (i < 0) bad("You're not seated.");
   if (body.hid !== S.h.id) bad('That hand is already over.', 409);
@@ -471,7 +495,7 @@ POST['/api/table/act'] = ({ user, body }) => {
   return { ok: true };
 };
 POST['/api/table/sitout'] = ({ user, body }) => {
-  const u = needPlayer(user), T = getOpenTable(body.tid), i = seatOf(T, u.id);
+  const u = needPlayer(user), T = getOpenTable(body.tid, u), i = seatOf(T, u.id);
   if (i < 0) bad("You're not seated.");
   const s = T.state.seats[i];
   s.so = !!body.on; s.to = 0; s.soAt = s.so ? Date.now() : 0;
@@ -480,7 +504,7 @@ POST['/api/table/sitout'] = ({ user, body }) => {
   return { ok: true };
 };
 POST['/api/table/leave'] = ({ user, body }) => {
-  const u = needPlayer(user), T = getOpenTable(body.tid), i = seatOf(T, u.id);
+  const u = needPlayer(user), T = getOpenTable(body.tid, u), i = seatOf(T, u.id);
   const r = pendingFor(T.id, u.id);
   if (r) delete db.requests[r.id];
   if (i < 0) { changed(T); return { ok: true }; }
@@ -492,39 +516,36 @@ POST['/api/table/leave'] = ({ user, body }) => {
 };
 
 /* ---- Admin ---- */
-GET['/api/admin/overview'] = ({ user }) => { needAdmin(user); return overview(); };
+GET['/api/admin/overview'] = ({ user }) => overview(needAdmin(user));
 GET['/api/admin/ledger'] = ({ user, url }) => {
-  needAdmin(user);
+  const admin = needAdmin(user);
   const uid = url.searchParams.get('uid'), type = url.searchParams.get('type');
-  let items = db.ledger;
+  let items = db.ledger.filter(e => e.club === admin.id);
   if (uid) items = items.filter(e => e.uid === uid);
   if (type) items = items.filter(e => e.type === type);
   return { items: items.slice(-300).reverse() };
 };
 POST['/api/admin/users'] = async ({ user, body }) => {
   const admin = needAdmin(user);
+  const amt = body.chips ? cents(body.chips) : 0;
   const u = await createUser(body.username, body.password, 'player');
-  if (body.chips) {
-    const amt = cents(body.chips);
-    db.totals.deposits += amt;
+  u.club = admin.id;
+  if (amt) {
+    club(admin.id).deposits += amt;
     move(u, amt, 'deposit', { by: admin.username, note: 'Opening balance' });
   }
   dirty.admin = true; schedule();
   return { user: pubUser(u) };
 };
 POST['/api/admin/users/password'] = async ({ user, body }) => {
-  needAdmin(user);
-  const u = db.users[body.uid];
-  if (!u || u.role !== 'player') bad('No such player.', 404);
+  const u = myPlayer(needAdmin(user), body.uid);
   const pw = validPassword(body.password);
   u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt);
   killSessions(u.id);
   return { ok: true };
 };
 POST['/api/admin/users/disable'] = ({ user, body }) => {
-  needAdmin(user);
-  const u = db.users[body.uid];
-  if (!u || u.role !== 'player') bad('No such player.', 404);
+  const u = myPlayer(needAdmin(user), body.uid);
   u.disabled = !!body.disabled;
   if (u.disabled) {
     killSessions(u.id);
@@ -534,45 +555,70 @@ POST['/api/admin/users/disable'] = ({ user, body }) => {
   dirty.admin = true; save(); schedule();
   return { ok: true };
 };
+POST['/api/admin/users/delete'] = ({ user, body }) => {
+  const admin = needAdmin(user), u = myPlayer(admin, body.uid);
+  // Take them off every table first. If they're in a hand, they stand up when it ends.
+  for (const T of openTables()) { const i = seatOf(T, u.id); if (i >= 0) { E.leave(T.state, deckOf(T), i, Date.now()); changed(T); } }
+  for (const r of Object.values(db.requests)) if (r.uid === u.id) delete db.requests[r.id];
+  if (openTables().some(T => seatOf(T, u.id) >= 0)) {
+    killSessions(u.id); u.disabled = true; dirty.admin = true; save(); schedule();
+    bad(`${u.username} is in a hand right now. They stand up when it ends, then tap Delete again.`, 409);
+  }
+  // Chips left in their balance are recorded as withdrawn, so the books still add up.
+  const withdrawn = u.wallet;
+  if (withdrawn > 0) { club(admin.id).withdrawals += withdrawn; move(u, -withdrawn, 'withdraw', { by: admin.username, note: 'Account deleted' }); }
+  killSessions(u.id);
+  for (const T of Object.values(db.tables)) if (T.lefts) delete T.lefts[u.id];
+  delete db.users[u.id];
+  dirty.admin = true; save(); schedule();
+  return { ok: true, withdrawn };
+};
+POST['/api/admin/fees/reset'] = ({ user }) => {
+  const admin = needAdmin(user), c = club(admin.id);
+  const amount = c.rake.total - c.feeBase;
+  c.resets.push({ t: Date.now(), amount, by: admin.username });
+  if (c.resets.length > 200) c.resets.splice(0, c.resets.length - 200);
+  c.feeBase = c.rake.total; c.rake.byDay = {}; c.rake.recent = [];
+  for (const T of Object.values(db.tables)) if (T.club === admin.id) db.rake.byTable[T.id] = 0;
+  dirty.admin = true; save(); schedule();
+  return { ok: true, amount };
+};
 POST['/api/admin/transfer'] = ({ user, body }) => {
-  const admin = needAdmin(user), u = db.users[body.uid];
-  if (!u || u.role !== 'player') bad('No such player.', 404);
+  const admin = needAdmin(user), u = myPlayer(admin, body.uid);
   const amt = cents(body.amount);
-  db.totals.deposits += amt;
+  club(admin.id).deposits += amt;
   move(u, amt, 'deposit', { by: admin.username, note: String(body.note || '').slice(0, 80) });
   notify(u.id, `You received ${money(amt)} chips.`);
   return { ok: true, wallet: u.wallet };
 };
 POST['/api/admin/withdraw'] = ({ user, body }) => {
-  const admin = needAdmin(user), u = db.users[body.uid];
-  if (!u || u.role !== 'player') bad('No such player.', 404);
+  const admin = needAdmin(user), u = myPlayer(admin, body.uid);
   const amt = cents(body.amount);
   if (amt > u.wallet) bad(`${u.username} only has ${money(u.wallet)} in their balance. Chips on a table must be cashed out first.`);
-  db.totals.withdrawals += amt;
+  club(admin.id).withdrawals += amt;
   move(u, -amt, 'withdraw', { by: admin.username, note: String(body.note || '').slice(0, 80) });
   notify(u.id, `${money(amt)} chips were withdrawn from your balance.`);
   return { ok: true, wallet: u.wallet };
 };
 POST['/api/admin/tables'] = ({ user, body }) => {
-  needAdmin(user);
+  const admin = needAdmin(user);
   const cfg = makeCfg(body);
-  const T = { id: 't' + newId(), cfg, created: Date.now(), endsAt: Date.now() + cfg.hours * 3600e3, status: 'open', closing: false, hands: 0, lefts: {}, state: newState(cfg) };
+  const T = { id: 't' + newId(), club: admin.id, cfg, created: Date.now(), endsAt: Date.now() + cfg.hours * 3600e3, status: 'open', closing: false, hands: 0, lefts: {}, state: newState(cfg) };
   E.log(T.state, `Table opened: ${label(T)}, ${cfg.size}-max`);
   db.tables[T.id] = T;
   changed(T);
   return { id: T.id };
 };
 POST['/api/admin/tables/close'] = ({ user, body }) => {
-  needAdmin(user);
-  const T = getOpenTable(body.tid);
+  const T = getOpenTable(body.tid, needAdmin(user));
   if (E.live(T.state)) { T.closing = true; E.log(T.state, 'The admin is closing the table after this hand.'); changed(T); return { later: true }; }
   closeTable(T, 'The admin closed the table. Chips went back to balances.');
   return { ok: true };
 };
 POST['/api/admin/requests/decide'] = ({ user, body }) => {
-  needAdmin(user);
+  const admin = needAdmin(user);
   const r = db.requests[body.rid];
-  if (!r) bad('That request is gone (it was cancelled or expired).', 404);
+  if (!r || !db.tables[r.tid] || db.tables[r.tid].club !== admin.id) bad('That request is gone (it was cancelled or expired).', 404);
   delete db.requests[r.id];
   dirty.admin = true; save(); schedule();
   const u = db.users[r.uid], T = db.tables[r.tid];
@@ -693,20 +739,42 @@ if (db.bj || db.casino) {
     }
   }
   const cs = db.casino && db.casino.stats;
+  db.totals = db.totals || { deposits: 0, withdrawals: 0 };
   db.totals.bjHouse = (db.totals.bjHouse || 0) + (cs ? cs.wagered - cs.paid : 0);
   delete db.bj; delete db.casino;
   console.log(`Blackjack removed.${returned ? ` Returned ${money(returned)} in open bets to players.` : ''}`);
 }
-for (const T of openTables()) {
-  T.lefts = T.lefts || {};
-  if (E.live(T.state)) E.voidHand(T.state, 'The server restarted. The hand was cancelled and bets returned.');
-  T.state.h.next = 0;
-  changed(T);
+function migrateClubs() {
+  // Before clubs existed, everything was one club. It becomes the club of the main admin
+  // (ADMIN_USERNAME); every other admin starts with an empty club of their own.
+  const admins = Object.values(db.users).filter(u => u.role === 'admin');
+  const named = findUser(String(process.env.ADMIN_USERNAME || '').trim());
+  const main = named && named.role === 'admin' ? named : admins.find(u => !u.disabled) || admins[0];
+  if (!main) return;
+  let moved = 0;
+  for (const u of Object.values(db.users)) if (u.role === 'player' && !u.club) { u.club = main.id; moved++; }
+  for (const T of Object.values(db.tables)) if (!T.club) T.club = main.id;
+  for (const e of db.ledger) if (!e.club) { const u = db.users[e.uid]; e.club = (u && clubOf(u)) || main.id; }
+  if (db.totals || 'total' in db.rake) {
+    const c = club(main.id), r = db.rake, t = db.totals || {};
+    c.deposits += t.deposits || 0; c.withdrawals += t.withdrawals || 0; c.bjHouse += t.bjHouse || 0;
+    c.rake.total += r.total || 0; Object.assign(c.rake.byDay, r.byDay || {}); c.rake.recent = (r.recent || []).concat(c.rake.recent);
+    db.rake = { byTable: r.byTable || {} };
+    delete db.totals;
+    console.log(`Existing players, tables and fees are now ${main.username}'s club.`);
+  } else if (moved) console.log(`${moved} player(s) added to ${main.username}'s club.`);
 }
-for (const [k, s] of Object.entries(db.sessions)) if (s.exp < Date.now()) delete db.sessions[k];
-flushDb();
-
-setInterval(() => {
+function restartTables() {
+  for (const T of openTables()) {
+    T.lefts = T.lefts || {};
+    if (E.live(T.state)) E.voidHand(T.state, 'The server restarted. The hand was cancelled and bets returned.');
+    T.state.h.next = 0;
+    changed(T);
+  }
+  for (const [k, s] of Object.entries(db.sessions)) if (s.exp < Date.now()) delete db.sessions[k];
+  flushDb();
+}
+function startTicking() { setInterval(() => {
   const now = Date.now();
   for (const T of openTables()) {
     const S = T.state, P = deckOf(T);
@@ -729,12 +797,15 @@ setInterval(() => {
   for (const r of Object.values(db.requests)) {
     if (now - r.t > REQUEST_MS) { delete db.requests[r.id]; notify(r.uid, 'Your buy-in request expired. Try again.'); dirty.admin = true; dirty.tables.add(r.tid); save(); schedule(); }
   }
-}, 250);
+}, 250); }
 
 process.on('SIGTERM', () => { flushDb(); process.exit(0); });
 process.on('SIGINT', () => { flushDb(); process.exit(0); });
 if (process.env.RAILWAY_ENVIRONMENT && !process.env.DATA_DIR && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
   console.warn('WARNING: no volume attached. Players and balances will be lost on every restart. Attach a volume to this service.');
 }
-ensureAdmins().then(() => server.listen(PORT, () => console.log(`Poker is running on port ${PORT}, saving data in ${DATA_DIR}`)))
+ensureAdmins().then(() => {
+  migrateClubs(); restartTables(); startTicking();
+  server.listen(PORT, () => console.log(`Poker is running on port ${PORT}, saving data in ${DATA_DIR}`));
+})
   .catch(e => { console.error('Admin account problem:', e.message); process.exit(1); });

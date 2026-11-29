@@ -538,6 +538,8 @@ function renderAdminShell() {
       <div class="filters" id="cs-filters"></div><div id="cs-list" class="list"></div>`,
     tables: tableForm() + `<h3 class="sect">Tables</h3><div id="tb-list" class="list"></div>`,
     fees: `<div class="tiles" id="fe-tiles"></div><div class="panel"><h2>Fees, last 14 days</h2><div class="bars" id="fe-chart"></div></div>
+      <div class="panel"><h2>Reset fees</h2><p class="note">Sets the fee counters back to 0, for example after you collect them. Players and balances don't change.</p>
+        <button class="btn danger" data-act="fees-reset">Reset fees to 0</button><div id="fe-resets" class="list"></div></div>
       <h3 class="sect">Recent hands</h3><div id="fe-recent" class="list"></div>`
   }[t];
   setHTML($('#a-body'), body);
@@ -554,8 +556,8 @@ function fillAdmin() {
         <div class="note">Balance ${money(r.wallet)} · ${when(r.t)}</div>
         <div class="two"><button class="btn danger sm" data-act="req" data-rid="${esc(r.id)}" data-ok="0">Decline</button><button class="btn green sm" data-act="req" data-rid="${esc(r.id)}" data-ok="1">Approve</button></div></div>`).join('') : '');
     setHTML($('#ov-tiles'), tile('In player balances', money(T.wallets)) + tile('On tables', money(T.tables)) + tile('Fees today', money(T.today), 'gold') +
-      tile('Fees all time', money(T.rake), 'gold') + (T.oldBj ? tile('Old blackjack (house)', signed(T.oldBj)) : '') + tile('Chips issued (net)', money(T.issued)) +
-      `<div class="tile ${T.balanced ? 'ok' : 'no'}"><span class="k">Books</span><span class="v">${T.balanced ? 'Balanced ✓' : 'Mismatch'}</span><span class="k">Issued = balances + tables + fees${T.oldBj ? ' + old blackjack' : ''}</span></div>`);
+      tile(T.lastReset ? 'Fees since reset' : 'Fees all time', money(T.rake), 'gold') + (T.oldBj ? tile('Old blackjack (house)', signed(T.oldBj)) : '') + tile('Chips issued (net)', money(T.issued)) +
+      `<div class="tile ${T.balanced ? 'ok' : 'no'}"><span class="k">Books</span><span class="v">${T.balanced ? 'Balanced ✓' : 'Mismatch'}</span><span class="k">Issued = balances + tables + all fees ever${T.oldBj ? ' + old blackjack' : ''}</span></div>`);
     const open = d.tables.filter(x => x.status === 'open');
     setHTML($('#ov-tables'), open.length ? open.map(adminTableRow).join('') : '<p class="empty">No open tables. Start one in Tables.</p>');
   }
@@ -574,7 +576,9 @@ function fillAdmin() {
   }
   if (t === 'fees') {
     const week = d.rakeDays.slice(-7).reduce((a, x) => a + x.amt, 0);
-    setHTML($('#fe-tiles'), tile('Today', money(T.today), 'gold') + tile('Last 7 days', money(week), 'gold') + tile('All time', money(T.rake), 'gold'));
+    setHTML($('#fe-tiles'), tile('Today', money(T.today), 'gold') + tile('Last 7 days', money(week), 'gold') + tile(T.lastReset ? 'Since reset' : 'All time', money(T.rake), 'gold'));
+    setHTML($('#fe-resets'), d.resets.length ? '<h4>Past resets</h4>' + d.resets.map(r => `<div class="ritem"><span class="a"><span class="nm">Reset by ${esc(r.by)}</span></span>
+      <span class="b">${money(r.amount)}</span><span class="c">${when(r.t)}</span><span class="d">fees</span></div>`).join('') : '');
     const max = Math.max(1, ...d.rakeDays.map(x => x.amt));
     setHTML($('#fe-chart'), d.rakeDays.map(x => `<div class="bcol" title="${esc(x.day)}: ${money(x.amt)}">
       ${x.amt ? `<span class="bv">${money(x.amt)}</span>` : ''}<div class="bar ${x.amt ? '' : 'zero'}" style="height:${Math.max(2, x.amt / max * 100)}%"></div><span class="bl">${x.day.slice(8)}</span></div>`).join(''));
@@ -644,11 +648,20 @@ async function fillPlayerSheet() {
   if (!u) return;
   setHTML($('#ps-head'), `<h3>${esc(u.username)} ${u.disabled ? '<span>Disabled</span>' : ''}</h3>
     <div class="two">${tile('Balance', money(u.wallet), 'gold')}${tile('On tables', money(u.onTable))}</div>`);
-  setHTML($('#ps-dis'), `<button class="btn ${u.disabled ? 'green' : 'danger'}" data-act="p-disable" data-v="${u.disabled ? 0 : 1}">${u.disabled ? 'Enable account' : 'Disable account'}</button>`);
+  setHTML($('#ps-dis'), `<div class="two"><button class="btn ${u.disabled ? 'green' : ''}" data-act="p-disable" data-v="${u.disabled ? 0 : 1}">${u.disabled ? 'Enable account' : 'Disable account'}</button>
+    <button class="btn danger" data-act="p-delete">Delete player</button></div>`);
   try {
     const r = await api('/api/admin/ledger?uid=' + encodeURIComponent(uid));
     setHTML($('#ps-hist'), r.items.length ? r.items.slice(0, 60).map(e => ledgerRow(e)).join('') : '<p class="empty">No transactions yet.</p>');
   } catch (e) { /* shown elsewhere */ }
+}
+// Dangerous buttons need a second tap within 4 seconds.
+function confirmTap(b, text) {
+  const reset = () => { if (b.dataset.armed === '1') { b.dataset.armed = ''; b.textContent = b.dataset.was; b.classList.remove('armed'); } };
+  if (b.dataset.armed === '1') { reset(); return true; }
+  b.dataset.was = b.textContent; b.dataset.armed = '1'; b.textContent = text; b.classList.add('armed');
+  setTimeout(reset, 4000);
+  return false;
 }
 async function adminDo(path, body, okMsg) {
   try { const r = await api(path, body); if (okMsg) toast(okMsg); loadAdmin(); return r; }
@@ -730,6 +743,19 @@ document.addEventListener('click', async e => {
       if (await adminDo('/api/admin/users/password', { uid: App.admin.player, password: $('#ps-pass').value }, 'Password changed. They need to log in again.')) $('#ps-pass').value = '';
       break;
     case 'p-disable': adminDo('/api/admin/users/disable', { uid: App.admin.player, disabled: b.dataset.v === '1' }, b.dataset.v === '1' ? 'Account disabled' : 'Account enabled'); break;
+    case 'p-delete': {
+      const u = App.admin.data && App.admin.data.users.find(x => x.id === App.admin.player);
+      if (!u || !confirmTap(b, `Tap again to delete ${u.username}`)) break;
+      const r = await adminDo('/api/admin/users/delete', { uid: u.id });
+      if (r) { closeSheet(); toast(`${u.username} was deleted.${r.withdrawn ? ` Their ${money(r.withdrawn)} chips were withdrawn.` : ''}`); }
+      break;
+    }
+    case 'fees-reset': {
+      if (!confirmTap(b, 'Tap again to reset fees to 0')) break;
+      const r = await adminDo('/api/admin/fees/reset', {});
+      if (r) toast(`Fees reset to 0 (${money(r.amount)} cleared).`);
+      break;
+    }
     case 'cs-filter': App.admin.filter = b.dataset.k; renderFilters(); loadLedger(); break;
     case 'nt-blinds': {
       NT.blinds = +b.dataset.i;
