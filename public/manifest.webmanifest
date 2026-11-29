@@ -1,16 +1,16 @@
 {
   "id": "/",
-  "name": "Poker888",
-  "short_name": "Poker888",
-  "description": "No-Limit Hold'em and blackjack with your club.",
+  "name": "Poker",
+  "short_name": "Poker",
+  "description": "No-Limit Hold'em with your club.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0a0a0c",
+  "background_color": "#000000",
   "theme_color": "#0a0a0c",
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/poker-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/poker-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/poker-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

@@ -151,11 +151,11 @@ function renderInstall() {
   if (!box) return;
   let body = '';
   if (!isApp() && !installHidden()) {
-    if (App.installEvt) body = `<span class="gt">Get the Poker888 app<small>Opens full screen from your home screen</small></span>
+    if (App.installEvt) body = `<span class="gt">Get the Poker app<small>Opens full screen from your home screen</small></span>
       <button class="gp" data-act="install-app">Install</button>`;
-    else if (isIOS()) body = `<span class="gt">Get the Poker888 app<small>Tap <b>Share</b> <span class="ios-share" aria-hidden="true"></span> then <b>Add to Home Screen</b></small></span>`;
+    else if (isIOS()) body = `<span class="gt">Get the Poker app<small>Tap <b>Share</b> <span class="ios-share" aria-hidden="true"></span> then <b>Add to Home Screen</b></small></span>`;
   }
-  setHTML(box, body ? `<div class="gcard inst"><span class="gi"><img src="/icon-192.png" alt=""></span>${body}
+  setHTML(box, body ? `<div class="gcard inst"><span class="gi"><img src="/poker-192.png" alt=""></span>${body}
     <button class="x" data-act="install-hide" aria-label="Hide">×</button></div>` : '');
 }
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); App.installEvt = e; if (App.view === 'lobby') renderInstall(); });

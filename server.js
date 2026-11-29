@@ -599,9 +599,10 @@ const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
   // Install-as-app files (home screen icon, app name, offline screen).
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'], '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
-  '/icon-192.png': ['icon-192.png', 'image/png', true], '/icon-512.png': ['icon-512.png', 'image/png', true], '/icon-maskable-512.png': ['icon-maskable-512.png', 'image/png', true],
-  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png', true], '/apple-touch-icon-precomposed.png': ['apple-touch-icon.png', 'image/png', true],
-  '/favicon.ico': ['favicon.png', 'image/png', true], '/favicon.png': ['favicon.png', 'image/png', true]
+  '/poker-192.png': ['poker-192.png', 'image/png', true], '/poker-512.png': ['poker-512.png', 'image/png', true], '/poker-maskable-512.png': ['poker-maskable-512.png', 'image/png', true],
+  '/poker-touch-180.png': ['poker-touch-180.png', 'image/png', true], '/poker-64.png': ['poker-64.png', 'image/png', true],
+  // Fixed paths some phones and browsers ask for on their own.
+  '/apple-touch-icon.png': ['poker-touch-180.png', 'image/png'], '/apple-touch-icon-precomposed.png': ['poker-touch-180.png', 'image/png'], '/favicon.ico': ['poker-64.png', 'image/png']
 };
 function secHeaders(res) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
