@@ -478,12 +478,12 @@ async function accountSheet() {
   const u = App.user;
   openSheet('account', `<h3>${esc(u.username)} <span>${u.role === 'admin' ? 'Admin' : ''}</span></h3>
     ${u.role === 'player' ? `<p>Balance</p><div class="big-amt">${money(u.wallet || 0)}</div><h4>History</h4><div class="list" id="acct-hist"><p class="empty">Loading…</p></div>` : ''}
-    <h4>Change password</h4>
+    ${u.role === 'admin' ? '<p class="note">Admin passwords are changed in Railway &gt; Variables.</p>' : `<h4>Change password</h4>
     <form id="pw-form" class="list">
       <input class="txt" type="password" id="pw-cur" placeholder="Current password" autocomplete="current-password" aria-label="Current password">
       <input class="txt" type="password" id="pw-new" placeholder="New password (6+ characters)" autocomplete="new-password" aria-label="New password">
       <button class="btn" type="submit">Change password</button>
-    </form>
+    </form>`}
     <div class="two"><button class="btn danger" data-act="logout">Log out</button><button class="btn" data-act="close-sheet">Close</button></div>`);
   if (u.role === 'player') {
     try {

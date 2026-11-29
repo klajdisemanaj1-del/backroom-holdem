@@ -411,6 +411,7 @@ POST['/api/logout'] = ({ req, res }) => {
 };
 POST['/api/password'] = async ({ user, body }) => {
   const u = needUser(user);
+  if (u.role === 'admin') bad('Admin passwords are set in Railway > Variables.');
   if (!(await checkPw(u, String(body.current || '')))) bad('Your current password is wrong.');
   const pw = validPassword(body.next);
   u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt);
@@ -514,7 +515,7 @@ POST['/api/admin/users'] = async ({ user, body }) => {
 POST['/api/admin/users/password'] = async ({ user, body }) => {
   needAdmin(user);
   const u = db.users[body.uid];
-  if (!u) bad('No such player.', 404);
+  if (!u || u.role !== 'player') bad('No such player.', 404);
   const pw = validPassword(body.password);
   u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt);
   killSessions(u.id);
@@ -645,27 +646,37 @@ const server = http.createServer(async (req, res) => {
 });
 
 /* ================= Start ================= */
-async function ensureAdmin() {
-  // The only admin is the one in the Railway variables ADMIN_USERNAME and ADMIN_PASSWORD.
-  // There is no setup page, so nobody can make themselves admin from the website.
-  const name = String(process.env.ADMIN_USERNAME || '').trim(), pw = String(process.env.ADMIN_PASSWORD || '');
-  if (!name || !pw) {
-    if (!hasAdmin()) console.error('NO ADMIN: add ADMIN_USERNAME and ADMIN_PASSWORD in Railway > Variables, then redeploy.');
-    return;
+// Admin accounts come only from Railway variables: ADMIN_USERNAME / ADMIN_PASSWORD,
+// plus ADMIN2_USERNAME / ADMIN2_PASSWORD ... up to ADMIN5_. There is no setup page,
+// so nobody can make themselves admin from the website.
+const ADMIN_VARS = [['ADMIN_USERNAME', 'ADMIN_PASSWORD'], ...[2, 3, 4, 5].map(i => [`ADMIN${i}_USERNAME`, `ADMIN${i}_PASSWORD`])];
+async function ensureAdmins() {
+  const keep = new Set(); let problems = 0, listed = 0;
+  for (const [nv, pv] of ADMIN_VARS) {
+    const name = String(process.env[nv] || '').trim(), pw = String(process.env[pv] || '');
+    if (!name && !pw) continue;
+    listed++;
+    const fail = msg => { problems++; console.error(`ADMIN PROBLEM (${nv}): ${msg}`); };
+    if (!name || !pw) { fail(`set both ${nv} and ${pv}.`); continue; }
+    try { validUsername(name); validPassword(pw); } catch (e) { fail(e.message); continue; }
+    let u = findUser(name);
+    if (u && keep.has(u.id)) { fail(`"${name}" is already used by another admin variable.`); continue; }
+    if (u && u.role !== 'admin') { fail(`"${name}" is already a player's username. Use a different one.`); continue; }
+    if (!u) { u = await createUser(name, pw, 'admin'); console.log(`Admin account "${name}" created.`); }
+    else if (u.disabled || !(await checkPw(u, pw))) {
+      // Changing a password variable in Railway changes that admin's password on the next deploy.
+      u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt); u.disabled = false;
+      killSessions(u.id);
+      console.log(`Admin "${u.username}" password set from Railway variables.`);
+    }
+    keep.add(u.id);
   }
-  validUsername(name); validPassword(pw);
-  let u = findUser(name);
-  if (u && u.role !== 'admin') throw new Error(`"${name}" is already a player's username. Use a different ADMIN_USERNAME.`);
-  if (!u) { u = await createUser(name, pw, 'admin'); console.log(`Admin account "${name}" created.`); }
-  else if (u.disabled || !(await checkPw(u, pw))) {
-    // Changing ADMIN_PASSWORD in Railway changes the admin password on the next deploy.
-    u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt); u.disabled = false;
-    killSessions(u.id);
-    console.log(`Admin "${u.username}" password set from Railway variables.`);
-  }
-  // Switch off any other admin account (for example one made on the old setup page).
-  for (const o of Object.values(db.users)) {
-    if (o.role === 'admin' && o.id !== u.id && !o.disabled) { o.disabled = true; killSessions(o.id); console.log(`Other admin account "${o.username}" switched off.`); }
+  if (!listed && !hasAdmin()) console.error('NO ADMIN: add ADMIN_USERNAME and ADMIN_PASSWORD in Railway > Variables, then redeploy.');
+  // Admins that are no longer in the variables are switched off (only when every variable was valid).
+  if (listed && !problems) {
+    for (const o of Object.values(db.users)) {
+      if (o.role === 'admin' && !keep.has(o.id) && !o.disabled) { o.disabled = true; killSessions(o.id); console.log(`Admin "${o.username}" switched off: not in the Railway variables.`); }
+    }
   }
   flushDb();
 }
@@ -725,5 +736,5 @@ process.on('SIGINT', () => { flushDb(); process.exit(0); });
 if (process.env.RAILWAY_ENVIRONMENT && !process.env.DATA_DIR && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
   console.warn('WARNING: no volume attached. Players and balances will be lost on every restart. Attach a volume to this service.');
 }
-ensureAdmin().then(() => server.listen(PORT, () => console.log(`Poker is running on port ${PORT}, saving data in ${DATA_DIR}`)))
+ensureAdmins().then(() => server.listen(PORT, () => console.log(`Poker is running on port ${PORT}, saving data in ${DATA_DIR}`)))
   .catch(e => { console.error('Admin account problem:', e.message); process.exit(1); });
