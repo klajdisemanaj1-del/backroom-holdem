@@ -1,5 +1,5 @@
 'use strict';
-/* Poker888 web app: login, lobby, table, account and admin. Talks to server.js. */
+/* Poker web app: login, lobby, table, account and admin. Talks to server.js. */
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
