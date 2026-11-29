@@ -676,7 +676,14 @@ POST['/api/admin/requests/decide'] = ({ user, body }) => {
 };
 
 /* ================= HTTP plumbing ================= */
-const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'] };
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  // Install-as-app files (home screen icon, app name, offline screen).
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'], '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
+  '/icon-192.png': ['icon-192.png', 'image/png', true], '/icon-512.png': ['icon-512.png', 'image/png', true], '/icon-maskable-512.png': ['icon-maskable-512.png', 'image/png', true],
+  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png', true], '/apple-touch-icon-precomposed.png': ['apple-touch-icon.png', 'image/png', true],
+  '/favicon.ico': ['favicon.png', 'image/png', true], '/favicon.png': ['favicon.png', 'image/png', true]
+};
 function secHeaders(res) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -702,12 +709,11 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/api/stream') return stream(req, res, url);
     if (req.method === 'GET' && STATIC[url.pathname]) {
-      const [file, type] = STATIC[url.pathname];
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
+      const [file, type, longCache] = STATIC[url.pathname];
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': longCache ? 'public, max-age=604800' : 'no-cache' });
       return res.end(fs.readFileSync(path.join(PUBLIC, file)));
     }
     if (req.method === 'GET' && url.pathname === '/healthz') { res.writeHead(200); return res.end('ok'); }
-    if (req.method === 'GET' && url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
     const user = userOf(req);
     if (req.method === 'GET' && GET[url.pathname]) return send(res, 200, await GET[url.pathname]({ req, res, url, user }));
     if (req.method === 'POST' && POST[url.pathname]) {

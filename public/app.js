@@ -141,11 +141,32 @@ function renderLobby() {
   renderBalances();
   const L = App.lobby;
   if (!L) { setHTML($('#l-tables'), '<p class="empty">Loading tables…</p>'); return; }
+  renderInstall();
   setHTML($('#l-casino'), L.casino && L.casino.bjOn ? `<h2 class="sect">Casino</h2>
     <button class="gcard" data-act="go-bj"><span class="gi">♠</span><span class="gt">Blackjack<small>Pays 3 to 2 · Dealer stands on soft 17</small></span><span class="gp">Play</span></button>` : '');
   setHTML($('#l-tables'), L.tables.length ? L.tables.map(t => tableCardHTML(t)).join('')
     : '<p class="empty">No tables are open right now. The admin opens them.</p>');
 }
+
+/* ---------- Install as an app ---------- */
+const isApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function installHidden() { try { return localStorage.getItem('p888-install-hide') === '1'; } catch (e) { return false; } }
+function renderInstall() {
+  const box = $('#l-install');
+  if (!box) return;
+  let body = '';
+  if (!isApp() && !installHidden()) {
+    if (App.installEvt) body = `<span class="gt">Get the Poker888 app<small>Opens full screen from your home screen</small></span>
+      <button class="gp" data-act="install-app">Install</button>`;
+    else if (isIOS()) body = `<span class="gt">Get the Poker888 app<small>Tap <b>Share</b> <span class="ios-share" aria-hidden="true"></span> then <b>Add to Home Screen</b></small></span>`;
+  }
+  setHTML(box, body ? `<div class="gcard inst"><span class="gi"><img src="/icon-192.png" alt=""></span>${body}
+    <button class="x" data-act="install-hide" aria-label="Hide">×</button></div>` : '');
+}
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); App.installEvt = e; if (App.view === 'lobby') renderInstall(); });
+window.addEventListener('appinstalled', () => { App.installEvt = null; if (App.view === 'lobby') renderInstall(); });
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 
 /* ---------- Table ---------- */
 function openTable(tid) {
@@ -841,6 +862,12 @@ document.addEventListener('click', async e => {
     }
     case 'atab': go('admin-' + b.dataset.k); break;
     case 'go-bj': go('bj'); break;
+    case 'install-app': {
+      const ev = App.installEvt; App.installEvt = null;
+      if (ev) { ev.prompt(); try { await ev.userChoice; } catch (err) { /* closed */ } }
+      renderInstall(); break;
+    }
+    case 'install-hide': try { localStorage.setItem('p888-install-hide', '1'); } catch (err) { /* private mode */ } renderInstall(); break;
     case 'bj-chip': App.bj.bet += +b.dataset.v * 100; renderBJDock(); break;
     case 'bj-clear': App.bj.bet = 0; renderBJDock(); break;
     case 'bj-rebet': App.bj.bet = App.bj.st.lastBet; renderBJDock(); break;
