@@ -13,7 +13,7 @@ const TYPE_NM = { deposit: 'Transfer in', withdraw: 'Withdrawal', buyin: 'Buy-in
 const BLINDS = [[0.1, 0.2], [0.25, 0.5], [0.5, 1], [1, 2], [2, 5], [5, 10], [10, 20]];
 
 const App = {
-  user: null, setup: false, view: 'auth', lobby: null, es: null, esKey: null, online: false,
+  user: null, ready: true, view: 'auth', lobby: null, es: null, esKey: null, online: false,
   tid: null, tv: null, tvAt: 0, tableMsg: '', pending: null, pre: null, preHid: -1, raise: { open: false, amt: 0 },
   sheet: null, admin: { tab: 'overview', data: null, filter: '', ledger: null, timer: 0, last: 0, player: null }
 };
@@ -27,7 +27,7 @@ async function api(path, body) {
   try { r = await fetch(path, opt); } catch (e) { throw new Error("Can't reach the server. Check your connection."); }
   let data = {};
   try { data = await r.json(); } catch (e) { /* empty */ }
-  if (r.status === 401 && !/\/api\/(login|setup|password)$/.test(path)) { logoutLocal(); }
+  if (r.status === 401 && !/\/api\/(login|password)$/.test(path)) { logoutLocal(); }
   if (!r.ok) throw new Error(data.error || 'Something went wrong.');
   return data;
 }
@@ -92,19 +92,15 @@ window.addEventListener('hashchange', route);
 
 /* ---------- Auth ---------- */
 function renderAuth() {
-  $('#auth-title').textContent = App.setup ? 'Create the admin account' : 'Hyr / Log in';
-  $('#a-go').textContent = App.setup ? 'Create admin' : 'Hyr / Log in';
-  $('#auth-note').textContent = App.setup
-    ? 'This is a new club. The account you create now runs it: players, chips and tables.'
-    : '';
-  $('#a-pass').autocomplete = App.setup ? 'new-password' : 'current-password';
+  // There is no admin setup screen: the admin comes from the server settings (Railway variables).
+  $('#auth-note').textContent = App.ready ? '' : 'Ende jo gati / Not set up yet.';
 }
 async function submitAuth() {
   const username = $('#a-user').value.trim(), password = $('#a-pass').value;
   const btn = $('#a-go'); btn.disabled = true;
   try {
-    const r = await api(App.setup ? '/api/setup' : '/api/login', { username, password });
-    App.user = r.user; App.setup = false; $('#a-pass').value = '';
+    const r = await api('/api/login', { username, password });
+    App.user = r.user; $('#a-pass').value = '';
     go(home());
   } catch (e) { toast(e.message); }
   finally { btn.disabled = false; }
@@ -789,7 +785,7 @@ setInterval(() => { if (App.view === 'lobby') renderLobby(); if (App.view === 't
 (async function boot() {
   try {
     const s = await api('/api/session');
-    App.user = s.user; App.setup = s.needsSetup;
+    App.user = s.user; App.ready = s.ready !== false;
   } catch (e) { toast(e.message); }
   if (!App.user) return show('auth');
   if (!location.hash || location.hash === '#') location.replace('#' + home());

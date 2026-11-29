@@ -389,14 +389,8 @@ function stream(req, res, url) {
 /* ================= API ================= */
 const GET = {}, POST = {};
 
-GET['/api/session'] = ({ user }) => ({ user: user ? pubUser(user) : null, needsSetup: Object.keys(db.users).length === 0 });
-
-POST['/api/setup'] = async ({ req, res, body }) => {
-  if (Object.keys(db.users).length) bad('Setup is already done. Log in instead.', 403);
-  const u = await createUser(body.username, body.password, 'admin');
-  setCookie(req, res, newSession(u), SESSION_MS / 1000);
-  return { user: pubUser(u) };
-};
+const hasAdmin = () => Object.values(db.users).some(u => u.role === 'admin' && !u.disabled);
+GET['/api/session'] = ({ user }) => ({ user: user ? pubUser(user) : null, ready: hasAdmin() });
 POST['/api/login'] = async ({ req, res, body }) => {
   const name = String(body.username || '').trim().toLowerCase();
   if (!name || !body.password) bad('Enter your username and password.');
@@ -651,14 +645,29 @@ const server = http.createServer(async (req, res) => {
 });
 
 /* ================= Start ================= */
-async function bootstrapAdmin() {
-  // Safer first run: create the admin from environment variables instead of the web setup page.
-  const name = process.env.ADMIN_USERNAME, pw = process.env.ADMIN_PASSWORD;
-  if (name && pw && Object.keys(db.users).length === 0) {
-    await createUser(name, pw, 'admin');
-    flushDb();
-    console.log(`Admin account "${name}" created.`);
+async function ensureAdmin() {
+  // The only admin is the one in the Railway variables ADMIN_USERNAME and ADMIN_PASSWORD.
+  // There is no setup page, so nobody can make themselves admin from the website.
+  const name = String(process.env.ADMIN_USERNAME || '').trim(), pw = String(process.env.ADMIN_PASSWORD || '');
+  if (!name || !pw) {
+    if (!hasAdmin()) console.error('NO ADMIN: add ADMIN_USERNAME and ADMIN_PASSWORD in Railway > Variables, then redeploy.');
+    return;
   }
+  validUsername(name); validPassword(pw);
+  let u = findUser(name);
+  if (u && u.role !== 'admin') throw new Error(`"${name}" is already a player's username. Use a different ADMIN_USERNAME.`);
+  if (!u) { u = await createUser(name, pw, 'admin'); console.log(`Admin account "${name}" created.`); }
+  else if (u.disabled || !(await checkPw(u, pw))) {
+    // Changing ADMIN_PASSWORD in Railway changes the admin password on the next deploy.
+    u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt); u.disabled = false;
+    killSessions(u.id);
+    console.log(`Admin "${u.username}" password set from Railway variables.`);
+  }
+  // Switch off any other admin account (for example one made on the old setup page).
+  for (const o of Object.values(db.users)) {
+    if (o.role === 'admin' && o.id !== u.id && !o.disabled) { o.disabled = true; killSessions(o.id); console.log(`Other admin account "${o.username}" switched off.`); }
+  }
+  flushDb();
 }
 loadDb();
 // Blackjack was removed. Give back any bet left on an unfinished hand, and keep the old
@@ -716,5 +725,5 @@ process.on('SIGINT', () => { flushDb(); process.exit(0); });
 if (process.env.RAILWAY_ENVIRONMENT && !process.env.DATA_DIR && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
   console.warn('WARNING: no volume attached. Players and balances will be lost on every restart. Attach a volume to this service.');
 }
-bootstrapAdmin().then(() => server.listen(PORT, () => console.log(`Poker is running on port ${PORT}, saving data in ${DATA_DIR}`)))
-  .catch(e => { console.error('Could not create the admin account:', e.message); process.exit(1); });
+ensureAdmin().then(() => server.listen(PORT, () => console.log(`Poker is running on port ${PORT}, saving data in ${DATA_DIR}`)))
+  .catch(e => { console.error('Admin account problem:', e.message); process.exit(1); });
