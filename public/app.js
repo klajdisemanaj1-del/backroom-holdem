@@ -81,6 +81,7 @@ function route() {
   if (h.startsWith('t-')) return openTable(h.slice(2));
   App.tid = null; App.tv = null;
   stream(null);
+  if (h === 'deposit') { App.openDeposit = true; history.replaceState(null, '', '#lobby'); }
   if (App.user.role === 'admin') {
     const tab = h.startsWith('admin-') ? h.slice(6) : 'overview';
     App.admin.tab = ['overview', 'players', 'cashier', 'tables', 'fees'].includes(tab) ? tab : 'overview';
@@ -135,6 +136,7 @@ function renderLobby() {
   if (!L) { setHTML($('#l-tables'), '<p class="empty">Loading tables…</p>'); return; }
   renderInstall();
   renderDeposit();
+  if (App.openDeposit && L.deposit) { App.openDeposit = false; depositSheet(); }
   setHTML($('#l-tables'), L.tables.length ? L.tables.map(t => tableCardHTML(t)).join('')
     : '<p class="empty">No tables are open right now. The admin opens them.</p>');
 }
@@ -147,18 +149,156 @@ function renderDeposit() {
   setHTML(box, d ? `<button class="gcard dep" data-act="deposit"><span class="gi">${WALLET_ICON}</span>
     <span class="gt">Deposit<small>Send crypto to add chips</small></span><span class="gp">Show</span></button>` : '');
 }
+function depOpt() {
+  const opts = (App.lobby && App.lobby.deposit && App.lobby.deposit.options) || [];
+  return opts.find(o => o.key === App.depCoin) || opts[0] || null;
+}
 function depositSheet() {
-  const d = App.lobby && App.lobby.deposit;
-  if (!d) return;
-  const net = d.network || (/^0x/i.test(d.address) ? 'Ethereum-style (0x) address. Ask the admin which network to use.' : 'Ask the admin which network to use.');
-  openSheet('deposit', `<h3>Deposit</h3>
-    <p class="note">Send to this address:</p>
-    <div class="addr" id="dep-addr">${esc(d.address)}</div>
-    <p class="dep-net"><b>Network:</b> ${esc(net)}</p>
-    <button class="btn gold" data-act="dep-copy">Copy address</button>
-    <p class="note">After you send, message your admin with the amount and your username (<b>${esc(App.user.username)}</b>). They add the chips to your balance.</p>
-    <p class="note warn">Only send on the network shown. Money sent on a different network can be lost.</p>
+  const dep = App.lobby && App.lobby.deposit, o = depOpt();
+  if (!dep || !o) return;
+  App.depCoin = o.key;
+  const tabs = dep.options.length > 1 ? `<div class="dep-tabs">${dep.options.map(x => `<button class="chipbtn" data-act="dep-coin" data-k="${esc(x.key)}" aria-pressed="${x.key === o.key}">${esc(x.symbol)}<small>${esc(x.network)}</small></button>`).join('')}</div>` : '';
+  const hashForm = `<input class="txt" id="dep-hash" placeholder="Transaction ID" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Transaction ID">
+    <button class="btn" data-act="dep-hash">I've sent it</button>`;
+  let pay = '', manual = '';
+  if (o.kind === 'evm') {
+    const here = location.origin + location.pathname + '#deposit';
+    const mm = `https://metamask.app.link/dapp/${location.host}${location.pathname}#deposit`;
+    const trust = `https://link.trustwallet.com/open_url?coin_id=${o.trustId}&url=${encodeURIComponent(here)}`;
+    pay = window.ethereum ? `<button class="btn gold" data-act="dep-send">Send with wallet</button>`
+      : `<p class="note">To pay straight from the app, open it inside your wallet app, log in there, and tap Send:</p>
+        <div class="two"><a class="btn" href="${esc(mm)}">Open in MetaMask</a><a class="btn" href="${esc(trust)}">Open in Trust Wallet</a></div>`;
+    manual = `<details class="dep-manual"><summary>Sent it from another wallet or an exchange?</summary>
+      <p class="note">Enter the amount above, paste the transaction ID (hash) and tap the button.</p>${hashForm}</details>`;
+  } else {
+    if (o.kind === 'btc') pay = `<button class="btn gold" data-act="dep-btc">Open my Bitcoin wallet</button>
+      <p class="note">Opens your Bitcoin wallet with this address and amount filled in.</p>`;
+    else pay = window.tronWeb && window.tronWeb.defaultAddress && window.tronWeb.defaultAddress.base58
+      ? `<button class="btn gold" data-act="dep-tron">Send with TronLink</button>`
+      : `<p class="note">Send it from your TRON wallet or exchange (Trust Wallet, TronLink, Binance…) and choose the <b>TRC20</b> network.</p>`;
+    manual = `<h4>After you send it</h4><p class="note">Paste the transaction ID (hash) from your wallet:</p>${hashForm}`;
+  }
+  openSheet('deposit', `<h3>Deposit</h3>${tabs}
+    <p class="dep-net"><b>${esc(o.symbol)}</b> on <b>${esc(o.network)}${o.kind === 'tron' ? ' (TRC20)' : ''}</b> only</p>
+    <div class="addr" id="dep-addr">${esc(o.address)}</div>
+    <button class="btn" data-act="dep-copy">Copy address</button>
+    <h4>Amount</h4>
+    <div class="dep-amt"><input class="txt" id="dep-amt" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Amount in ${esc(o.symbol)}"><span>${esc(o.symbol)}</span></div>
+    ${pay}${manual}
+    <div id="dep-mine" class="list"></div>
+    <p class="note warn">Only send ${esc(o.symbol)} on ${esc(o.network)}${o.kind === 'tron' ? ' (TRC20)' : ''} to this address. Money sent on another network can be lost.</p>
+    <p class="note">Your admin adds the chips after the payment shows up on the blockchain.</p>
     <button class="btn" data-act="close-sheet">Close</button>`);
+  loadMyDeposits();
+}
+// Amounts in coin units as whole numbers (no rounding errors).
+function toUnits(str, dec) {
+  const m = /^(\d{1,18})(?:\.(\d+))?$/.exec(String(str || '').trim().replace(',', '.'));
+  if (!m || (m[2] || '').length > dec) return null;
+  const u = BigInt(m[1] + (m[2] || '').padEnd(dec, '0'));
+  return u > 0n ? u : null;
+}
+const pad32 = hex => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+function depAmount(o) {
+  const amount = $('#dep-amt').value.trim().replace(',', '.'), units = toUnits(amount, o.decimals);
+  if (!units) toast(`Enter how much ${o.symbol} to send.`);
+  return units ? { amount, units } : null;
+}
+async function reportPayment(o, hash, amount, from) {
+  await api('/api/deposits', { coin: o.key, hash, amount, from, sentAt: Date.now(), clientNow: Date.now(), via: 'wallet' });
+  $('#dep-amt').value = '';
+  toast('Sent. Checking the blockchain…');
+  loadMyDeposits();
+}
+async function busy(act, label, fn) {
+  const btn = $(`[data-act="${act}"]`), was = btn.textContent;
+  btn.disabled = true; btn.textContent = label;
+  try { await fn(); }
+  catch (e) { toast(e && (e.code === 4001 || /cancel|reject|denied/i.test(e.message || e)) ? 'Cancelled in your wallet.' : (e && e.message) || String(e) || 'Your wallet did not send it.'); }
+  finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = was; } }
+}
+function sendWithWallet() {
+  const o = depOpt(), a = depAmount(o), eth = window.ethereum;
+  if (!a) return;
+  busy('dep-send', 'Check your wallet…', async () => {
+    const [from] = await eth.request({ method: 'eth_requestAccounts' });
+    const cur = String(await eth.request({ method: 'eth_chainId' })).toLowerCase();
+    if (cur !== o.chainHex) {
+      try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: o.chainHex }] }); }
+      catch (e) {
+        if (!e || (e.code !== 4902 && e.code !== -32603)) throw e;
+        await eth.request({ method: 'wallet_addEthereumChain', params: [{ chainId: o.chainHex, chainName: o.chainName, nativeCurrency: o.nativeCurrency, rpcUrls: o.rpcUrls, blockExplorerUrls: [o.explorer.replace(/\/tx\/$/, '')] }] });
+      }
+    }
+    // Tokens: transfer(to, amount) on the token contract. Coins: a plain transfer with value.
+    const tx = o.token
+      ? { from, to: o.token, value: '0x0', data: '0xa9059cbb' + pad32(o.address) + pad32(a.units.toString(16)) }
+      : { from, to: o.address, value: '0x' + a.units.toString(16) };
+    const hash = await eth.request({ method: 'eth_sendTransaction', params: [tx] });
+    await reportPayment(o, hash, a.amount, from);
+  });
+}
+function sendTron() {
+  const o = depOpt(), a = depAmount(o), tw = window.tronWeb;
+  if (!a) return;
+  busy('dep-tron', 'Check TronLink…', async () => {
+    if (window.tronLink && window.tronLink.request) await window.tronLink.request({ method: 'tron_requestAccounts' });
+    const contract = await tw.contract().at(o.token);
+    const txid = await contract.transfer(o.address, a.units.toString()).send({ feeLimit: 100000000 });
+    await reportPayment(o, txid, a.amount, tw.defaultAddress.base58);
+  });
+}
+function openBtcWallet() {
+  const o = depOpt(), amount = $('#dep-amt').value.trim().replace(',', '.');
+  location.href = `bitcoin:${o.address}${toUnits(amount, 8) ? `?amount=${amount}` : ''}`;
+}
+async function reportHash() {
+  const o = depOpt(), amount = $('#dep-amt').value.trim().replace(',', '.');
+  if (!toUnits(amount, o.decimals)) { toast(`Enter how much ${o.symbol} you sent, in the Amount box.`); return; }
+  try {
+    await api('/api/deposits', { coin: o.key, hash: $('#dep-hash').value.trim(), amount, via: 'manual' });
+    $('#dep-hash').value = ''; $('#dep-amt').value = '';
+    toast('Thanks. Checking the blockchain…'); loadMyDeposits();
+  } catch (e) { toast(e.message); }
+}
+const secs = n => (n <= 1 ? 'about 1 second' : n < 120 ? `${n} seconds` : `${Math.round(n / 60)} minutes`);
+function depStatus(x) {
+  switch (x.status) {
+    case 'checking': return { cls: 'wait', text: x.netError || (x.seen ? 'Seen on the network, waiting for a block…' : 'Checking the blockchain…') };
+    case 'confirmed': return { cls: 'ok', text: `Arrived${x.speed !== null ? `, ${secs(x.speed)} after sending` : ''}. Waiting for chips.` };
+    case 'credited': return { cls: 'ok', text: `${money(x.chips)} chips added` };
+    case 'failed': return { cls: 'bad', text: x.error || 'This payment did not go through.' };
+    case 'notfound': return { cls: 'bad', text: 'Not found on the blockchain in time.' };
+    case 'dismissed': return { cls: 'bad', text: 'Dismissed by the admin.' };
+    default: return { cls: '', text: x.status };
+  }
+}
+let depPoll = 0;
+async function loadMyDeposits() {
+  clearTimeout(depPoll);
+  if (App.sheet !== 'deposit') return;
+  try {
+    const r = await api('/api/deposits/mine');
+    if (App.sheet !== 'deposit') return;
+    setHTML($('#dep-mine'), r.items.length ? '<h4>Your payments</h4>' + r.items.map(x => { const st = depStatus(x); return `<div class="ritem dep-item">
+      <span class="a"><span class="nm">${esc(x.amount)} ${esc(x.symbol)} <small>${esc(x.network)}</small></span><span class="dep-st ${st.cls}">${esc(st.text)}</span></span>
+      <span class="b"><a href="${esc(x.explorer)}" target="_blank" rel="noopener">View</a></span><span class="c">${when(x.t)}</span></div>`; }).join('') : '');
+    if (r.items.some(x => x.status === 'checking')) depPoll = setTimeout(loadMyDeposits, 3000);
+  } catch (e) { /* shown elsewhere */ }
+}
+function depRowAdmin(x) {
+  const st = depStatus(x), open = !['credited', 'dismissed'].includes(x.status);
+  const fromTxt = x.from ? ` · from ${esc(x.from.slice(0, 6))}…${esc(x.from.slice(-4))}` : '';
+  const line = x.status === 'confirmed' ? `✓ ${esc(x.received)} ${esc(x.symbol)} received${x.speed !== null ? `, on the blockchain ${secs(x.speed)} after sending` : ''}`
+    : x.status === 'credited' ? `✓ ${money(x.chips)} chips added by ${esc(x.by)}` : esc(st.text);
+  return `<div class="req dep">
+    <div class="rt"><b>${esc(x.username)}</b> sent <b>${esc(x.amount)} ${esc(x.symbol)}</b> on ${esc(x.network)}</div>
+    <div class="note">${when(x.t)}${fromTxt} · ${x.via === 'wallet' ? 'paid in the app' : 'pasted ID'} · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">View on ${esc(x.explorerName)}</a></div>
+    <div class="dep-st ${st.cls}">${line}</div>
+    ${open ? `<div class="row"><input class="txt" id="dc-${esc(x.id)}" type="number" inputmode="decimal" min="0" step="any" placeholder="Chips to add" value="${x.status === 'confirmed' ? esc(x.received) : ''}" aria-label="Chips to add">
+      <button class="btn green" data-act="dep-credit" data-id="${esc(x.id)}">Add chips</button></div>
+      <div class="two">${x.status === 'confirmed' ? '<span></span>' : `<button class="btn sm" data-act="dep-recheck" data-id="${esc(x.id)}">Check again</button>`}<button class="btn danger sm" data-act="dep-dismiss" data-id="${esc(x.id)}">Dismiss</button></div>` : ''}
+  </div>`;
 }
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back below */ }
@@ -554,11 +694,9 @@ function renderAdminShell() {
   renderAdminTabs();
   const t = App.admin.tab;
   const body = {
-    overview: `<div id="ov-req" class="list"></div><div class="tiles" id="ov-tiles"></div><h3 class="sect">Open tables</h3><div id="ov-tables" class="list"></div>
-      <div class="panel"><h2>Deposit wallet</h2><p class="note">Players in your club see this address in their lobby with a Copy button. Nothing is credited automatically: you still add their chips.</p>
-        <form id="wl-form" class="list">
-          <input class="txt" id="wl-addr" placeholder="Wallet address (0x…)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Wallet address">
-          <input class="txt" id="wl-net" placeholder="Coin and network, e.g. USDT · BNB Smart Chain (BEP20)" maxlength="60" aria-label="Coin and network">
+    overview: `<div id="ov-req" class="list"></div><div id="ov-dep" class="list"></div><div class="tiles" id="ov-tiles"></div><h3 class="sect">Open tables</h3><div id="ov-tables" class="list"></div>
+      <div class="panel"><h2>Payment addresses</h2><p class="note">Fill in the coins you take; leave the rest empty. Players pay from their Deposit screen, payments are checked on the blockchain and listed above, and you add the chips.</p>
+        <form id="wl-form" class="list"><div id="wl-rows" class="list"></div>
           <button class="btn" type="submit">Save</button>
         </form></div>`,
     players: `<form id="np-form" class="panel"><h2>New player</h2>
@@ -593,7 +731,11 @@ function fillAdmin() {
       tile(T.lastReset ? 'Fees since reset' : 'Fees all time', money(T.rake), 'gold') + (T.oldBj ? tile('Old blackjack (house)', signed(T.oldBj)) : '') + tile('Chips issued (net)', money(T.issued)) +
       `<div class="tile ${T.balanced ? 'ok' : 'no'}"><span class="k">Books</span><span class="v">${T.balanced ? 'Balanced ✓' : 'Mismatch'}</span><span class="k">Issued = balances + tables + all fees ever${T.oldBj ? ' + old blackjack' : ''}</span></div>`);
     const wf = $('#wl-form');
-    if (wf && !wf.contains(document.activeElement) && !wf.dataset.dirty) { $('#wl-addr').value = d.wallet.address; $('#wl-net').value = d.wallet.network; }
+    const focusIn = el => { const fa = document.activeElement; return !!(el && fa && /^(INPUT|SELECT|TEXTAREA)$/.test(fa.tagName) && el.contains(fa)); };
+    if (wf && !focusIn(wf) && !wf.dataset.dirty) setHTML($('#wl-rows'), d.coins.map(c => `<label class="wl-row"><span>${esc(c.label)}</span>
+      <input class="txt" data-coin="${esc(c.key)}" value="${esc(d.wallets[c.key] || '')}" placeholder="Address that ${esc(c.help)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>`).join(''));
+    const dep = $('#ov-dep');
+    if (dep && !focusIn(dep)) setHTML(dep, d.deposits.length ? '<h3 class="sect">Crypto payments</h3>' + d.deposits.slice(0, 15).map(depRowAdmin).join('') : '');
     const open = d.tables.filter(x => x.status === 'open');
     setHTML($('#ov-tables'), open.length ? open.map(adminTableRow).join('') : '<p class="empty">No open tables. Start one in Tables.</p>');
   }
@@ -780,7 +922,22 @@ document.addEventListener('click', async e => {
       break;
     case 'p-disable': adminDo('/api/admin/users/disable', { uid: App.admin.player, disabled: b.dataset.v === '1' }, b.dataset.v === '1' ? 'Account disabled' : 'Account enabled'); break;
     case 'deposit': depositSheet(); break;
-    case 'dep-copy': toast(await copyText(App.lobby.deposit.address) ? 'Address copied' : 'Press and hold the address to copy it'); break;
+    case 'dep-copy': toast(await copyText(depOpt().address) ? 'Address copied' : 'Press and hold the address to copy it'); break;
+    case 'dep-coin': App.depCoin = b.dataset.k; depositSheet(); break;
+    case 'dep-send': sendWithWallet(); break;
+    case 'dep-tron': sendTron(); break;
+    case 'dep-btc': openBtcWallet(); break;
+    case 'dep-hash': reportHash(); break;
+    case 'dep-credit': {
+      const x = App.admin.data && App.admin.data.deposits.find(z => z.id === b.dataset.id);
+      if (!x) break;
+      const chips = $('#dc-' + x.id).value;
+      if (x.status !== 'confirmed' && !confirmTap(b, 'Not confirmed. Tap again to add anyway')) break;
+      adminDo('/api/admin/deposits/credit', { id: x.id, chips }, `Added ${chips} chips to ${x.username}`);
+      break;
+    }
+    case 'dep-dismiss': if (confirmTap(b, 'Tap again to dismiss')) adminDo('/api/admin/deposits/dismiss', { id: b.dataset.id }, 'Dismissed'); break;
+    case 'dep-recheck': adminDo('/api/admin/deposits/recheck', { id: b.dataset.id }, 'Checking again…'); break;
     case 'p-delete': {
       const u = App.admin.data && App.admin.data.users.find(x => x.id === App.admin.player);
       if (!u || !confirmTap(b, `Tap again to delete ${u.username}`)) break;
@@ -834,8 +991,10 @@ document.addEventListener('submit', async e => {
     if (await adminDo('/api/admin/users', body, `Created ${body.username}`)) { $('#np-user').value = ''; $('#np-pass').value = ''; $('#np-chips').value = ''; }
   }
   if (f.id === 'wl-form') {
-    const address = $('#wl-addr').value.trim();
-    if (await adminDo('/api/admin/wallet', { address, network: $('#wl-net').value }, address ? 'Saved. Players see it in their lobby.' : 'Deposit wallet removed.')) delete f.dataset.dirty;
+    const wallets = {};
+    f.querySelectorAll('[data-coin]').forEach(i => { if (i.value.trim()) wallets[i.dataset.coin] = i.value.trim(); });
+    const n = Object.keys(wallets).length;
+    if (await adminDo('/api/admin/wallet', { wallets }, n ? `Saved ${n} address${n > 1 ? 'es' : ''}. Players can pay from their lobby.` : 'Payment addresses removed.')) delete f.dataset.dirty;
   }
   if (f.id === 'nt-form') {
     const bl = BLINDS[NT.blinds];

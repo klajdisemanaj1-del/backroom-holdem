@@ -30,6 +30,7 @@ function freshDb() {
   return {
     users: {}, sessions: {}, ledger: [], tables: {}, requests: {},
     clubs: {},              // one club per admin: its own players, tables, chips and fees
+    deposits: {},           // crypto payments players sent (checked on the blockchain; chips added by the admin)
     rake: { byTable: {} },
     seq: { ledger: 0 }, created: Date.now()
   };
@@ -118,10 +119,216 @@ const clubOf = u => (u ? (u.role === 'admin' ? u.id : u.club) : null);
 function club(cid) {
   if (!db.clubs[cid]) db.clubs[cid] = { deposits: 0, withdrawals: 0, rake: { total: 0, byDay: {}, recent: [] }, feeBase: 0, resets: [], bjHouse: 0 };
   const c = db.clubs[cid];
-  if (!c.wallet) c.wallet = { address: '', network: '' }; // deposit address the club's players see
+  if (!c.wallets) {
+    // Payment addresses the club's players can pay to, one per coin: { 'eth': '0x…', 'btc': 'bc1…' }
+    c.wallets = {};
+    if (c.wallet && c.wallet.address && COINS[c.wallet.coin]) c.wallets[c.wallet.coin] = c.wallet.address;
+  }
+  delete c.wallet;
   return c;
 }
 const sameClub = (u, T) => !!T && !!clubOf(u) && T.club === clubOf(u);
+/* ================= Crypto payments (test) =================
+   Players can send crypto to their club's addresses. The server checks each payment on the
+   blockchain and shows the admin how much arrived and how fast. Chips are never added
+   automatically: the admin adds them by hand. */
+const TRANSFER_TOPIC = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const CHAINS = {
+  56: { name: 'BNB Smart Chain', hex: '0x38', native: { name: 'BNB', symbol: 'BNB', decimals: 18 }, explorer: 'https://bscscan.com/tx/', explorerName: 'BscScan', trustId: 20000714,
+    rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'] },
+  1: { name: 'Ethereum', hex: '0x1', native: { name: 'Ether', symbol: 'ETH', decimals: 18 }, explorer: 'https://etherscan.io/tx/', explorerName: 'Etherscan', trustId: 60,
+    rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth.llamarpc.com'] },
+  8453: { name: 'Base', hex: '0x2105', native: { name: 'Ether', symbol: 'ETH', decimals: 18 }, explorer: 'https://basescan.org/tx/', explorerName: 'BaseScan', trustId: 60,
+    rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'] }
+};
+const NETS = {
+  btc: { name: 'Bitcoin', explorer: 'https://mempool.space/tx/', explorerName: 'mempool.space', api: ['https://mempool.space/api', 'https://blockstream.info/api'] },
+  tron: { name: 'TRON', explorer: 'https://tronscan.org/#/transaction/', explorerName: 'Tronscan', api: ['https://api.trongrid.io'] }
+};
+// Official token contracts, checked against Tether, Circle, TRON and the block explorers.
+const COINS = {
+  'eth': { label: 'ETH · Ethereum', symbol: 'ETH', kind: 'evm', chain: 1, token: null, decimals: 18 },
+  'usdt-eth': { label: 'USDT · Ethereum (ERC20)', symbol: 'USDT', kind: 'evm', chain: 1, token: '0xdAC17F958D2ee523a2206206994597C13D831ec7', decimals: 6 },
+  'usdt-trc20': { label: 'USDT · TRON (TRC20)', symbol: 'USDT', kind: 'tron', token: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', decimals: 6 },
+  'btc': { label: 'BTC · Bitcoin', symbol: 'BTC', kind: 'btc', decimals: 8 },
+  'usdt-bsc': { label: 'USDT · BNB Smart Chain (BEP20)', symbol: 'USDT', kind: 'evm', chain: 56, token: '0x55d398326f99059fF775485246999027B3197955', decimals: 18 },
+  'bnb': { label: 'BNB · BNB Smart Chain', symbol: 'BNB', kind: 'evm', chain: 56, token: null, decimals: 18 },
+  'usdc-eth': { label: 'USDC · Ethereum (ERC20)', symbol: 'USDC', kind: 'evm', chain: 1, token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 },
+  'usdc-base': { label: 'USDC · Base', symbol: 'USDC', kind: 'evm', chain: 8453, token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 }
+};
+const ADDRESS_HELP = {
+  evm: 'starts with 0x and has 40 characters after it',
+  btc: 'starts with bc1, 1 or 3',
+  tron: 'starts with T and has 34 characters'
+};
+const COIN_LIST = Object.entries(COINS).map(([key, c]) => ({ key, label: c.label, kind: c.kind, help: ADDRESS_HELP[c.kind] }));
+const netOf = coin => (coin.kind === 'evm' ? CHAINS[coin.chain] : NETS[coin.kind]);
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function tronHex(addr) {
+  // TRON address (T…) -> the 20-byte hex used in contract logs, or null if the address is not valid.
+  if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(addr)) return null;
+  let n = 0n;
+  for (const ch of addr) n = n * 58n + BigInt(B58.indexOf(ch));
+  const buf = Buffer.from(n.toString(16).padStart(50, '0'), 'hex');
+  const body = buf.subarray(0, 21), sum = buf.subarray(21);
+  const chk = crypto.createHash('sha256').update(crypto.createHash('sha256').update(body).digest()).digest().subarray(0, 4);
+  return body[0] === 0x41 && chk.equals(sum) ? body.subarray(1).toString('hex') : null;
+}
+function validAddress(coin, a) {
+  if (coin.kind === 'evm') return /^0x[0-9a-fA-F]{40}$/.test(a);
+  if (coin.kind === 'btc') return /^bc1[02-9ac-hj-np-z]{8,87}$/.test(a) || /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a);
+  if (coin.kind === 'tron') return !!tronHex(a);
+  return false;
+}
+function normHash(coin, h) {
+  h = String(h || '').trim();
+  if (coin.kind === 'evm') return /^0x[0-9a-fA-F]{64}$/.test(h) ? h : null;
+  h = h.replace(/^0x/i, '');
+  return /^[0-9a-fA-F]{64}$/.test(h) ? h.toLowerCase() : null;
+}
+function coinPublic(key, address) {
+  const k = COINS[key], net = netOf(k);
+  const o = { key, address, label: k.label, symbol: k.symbol, kind: k.kind, decimals: k.decimals, network: net.name };
+  if (k.kind === 'evm') Object.assign(o, { token: k.token, chainId: k.chain, chainHex: net.hex, chainName: net.name, nativeCurrency: net.native, rpcUrls: [net.rpc[0]], explorer: net.explorer, trustId: net.trustId });
+  if (k.kind === 'tron') o.token = k.token;
+  return o;
+}
+function payOptions(c) { return Object.keys(COINS).filter(k => c.wallets[k]).map(k => coinPublic(k, c.wallets[k])); }
+function toUnits(str, dec) {
+  const m = /^(\d{1,18})(?:\.(\d+))?$/.exec(String(str == null ? '' : str).trim());
+  if (!m || (m[2] || '').length > dec) return null;
+  return BigInt(m[1] + (m[2] || '').padEnd(dec, '0'));
+}
+function fromUnits(u, dec) {
+  const s = BigInt(u).toString().padStart(dec + 1, '0');
+  const i = s.slice(0, -dec), f = s.slice(-dec).replace(/0+$/, '');
+  return f ? `${i}.${f}` : i;
+}
+const urlsFor = (envKey, fallback) => { const own = String(process.env[envKey] || '').split(',').map(x => x.trim()).filter(Boolean); return own.length ? own : fallback; };
+async function tryAll(urls, fn) {
+  let last = null;
+  for (const u of urls) { try { return await fn(u); } catch (e) { last = e; } }
+  throw last || new Error('No blockchain connection');
+}
+const rpc = (chainId, method, params) => tryAll(urlsFor('RPC_' + chainId, CHAINS[chainId].rpc), async url => {
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(8000) });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error.message || 'RPC error');
+  return j.result;
+});
+const btcApi = path => tryAll(urlsFor('BTC_API', NETS.btc.api), async base => {
+  const r = await fetch(base + path, { signal: AbortSignal.timeout(8000) });
+  if (r.status === 404 || r.status === 400) return null; // not seen yet
+  if (!r.ok) throw new Error('Bitcoin API ' + r.status);
+  return r.json();
+});
+const tronApi = (path, body) => tryAll(urlsFor('TRON_API', NETS.tron.api), async base => {
+  const r = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error('TRON API ' + r.status);
+  return r.json();
+});
+const DEPOSIT_WAIT_MS = 30 * 60e3, DEPOSIT_SEEN_WAIT_MS = 24 * 3600e3;
+function settle(d, coin, got) {
+  d.received = got.toString();
+  if (got > 0n) d.status = 'confirmed';
+  else { d.status = 'failed'; d.error = `This transaction didn't send ${coin.symbol} to the club's ${netOf(coin).name} address.`; }
+}
+const giveUp = d => { if (Date.now() - d.t > (d.seenAt ? DEPOSIT_SEEN_WAIT_MS : DEPOSIT_WAIT_MS)) d.status = 'notfound'; };
+async function checkEvm(d, coin) {
+  const to = String(d.to).toLowerCase();
+  const rc = await rpc(coin.chain, 'eth_getTransactionReceipt', [d.hash]);
+  if (!rc) return giveUp(d);
+  if (rc.status !== '0x1') { d.status = 'failed'; d.error = 'The transaction failed on the blockchain. No money moved.'; return; }
+  let got = 0n;
+  if (coin.token) {
+    for (const lg of rc.logs || []) {
+      const t = (lg.topics || []).map(x => String(x).toLowerCase().replace(/^0x/, ''));
+      if (String(lg.address).toLowerCase() === coin.token.toLowerCase() && t[0] === TRANSFER_TOPIC && t[2] && '0x' + t[2].slice(-40) === to) got += BigInt(lg.data);
+    }
+  } else {
+    const tx = await rpc(coin.chain, 'eth_getTransactionByHash', [d.hash]);
+    if (tx && String(tx.to || '').toLowerCase() === to) got = BigInt(tx.value);
+  }
+  const blk = await rpc(coin.chain, 'eth_getBlockByNumber', [rc.blockNumber, false]);
+  d.blockTime = blk && blk.timestamp ? parseInt(blk.timestamp, 16) * 1000 : Date.now();
+  settle(d, coin, got);
+}
+async function checkBtc(d, coin) {
+  const tx = await btcApi('/tx/' + d.hash);
+  if (!tx) return giveUp(d);
+  let got = 0n;
+  for (const o of tx.vout || []) if (o.scriptpubkey_address === d.to) got += BigInt(o.value);
+  if (got === 0n) return settle(d, coin, 0n);
+  if (!tx.status || !tx.status.confirmed) {
+    if (!d.seenAt) d.seenAt = Date.now(); // first seen on the network, waiting for a block
+    d.received = got.toString(); return giveUp(d);
+  }
+  d.blockTime = (tx.status.block_time || Math.floor(Date.now() / 1000)) * 1000;
+  settle(d, coin, got);
+}
+async function checkTron(d, coin) {
+  const info = await tronApi('/wallet/gettransactioninfobyid', { value: d.hash });
+  if (!info || !info.blockNumber) return giveUp(d);
+  if (info.result === 'FAILED' || (info.receipt && info.receipt.result && info.receipt.result !== 'SUCCESS')) { d.status = 'failed'; d.error = 'The transaction failed on the blockchain. No money moved.'; return; }
+  const token = tronHex(coin.token), to = tronHex(d.to);
+  let got = 0n;
+  for (const lg of info.log || []) {
+    const t = (lg.topics || []).map(x => String(x).toLowerCase());
+    if (String(lg.address).toLowerCase().replace(/^41/, '') === token && t[0] === TRANSFER_TOPIC && t[2] && t[2].slice(-40) === to) got += BigInt('0x' + (lg.data || '0'));
+  }
+  d.blockTime = info.blockTimeStamp || Date.now();
+  if (!d.signedAt) { // when the wallet signed it, for "how fast" on pasted payments
+    try { const tx = await tronApi('/wallet/gettransactionbyid', { value: d.hash }); if (tx && tx.raw_data && tx.raw_data.timestamp) d.signedAt = tx.raw_data.timestamp; } catch (e) { /* optional */ }
+  }
+  settle(d, coin, got);
+}
+async function checkDeposit(d) {
+  const coin = COINS[d.coin];
+  if (coin.kind === 'evm') return checkEvm(d, coin);
+  if (coin.kind === 'btc') return checkBtc(d, coin);
+  if (coin.kind === 'tron') return checkTron(d, coin);
+}
+let depositCheckBusy = false;
+async function checkDeposits() {
+  if (depositCheckBusy) return;
+  depositCheckBusy = true;
+  try {
+    for (const d of Object.values(db.deposits)) {
+      const coin = COINS[d.coin];
+      const every = coin.kind === 'btc' ? 20000 : 4000; // Bitcoin blocks are ~10 minutes apart
+      if (d.status !== 'checking' || Date.now() - (d.checkedAt || 0) < every) continue;
+      d.checkedAt = Date.now();
+      const seen = !!d.seenAt;
+      try { await checkDeposit(d); d.netError = ''; }
+      catch (e) { d.netError = "Can't reach the blockchain right now. Trying again…"; }
+      if (d.status === 'checking') { if (!seen && d.seenAt) { dirty.admin = true; save(); schedule(); } continue; }
+      if (d.status === 'confirmed') {
+        const amt = fromUnits(d.received, coin.decimals);
+        notify(d.uid, `Your ${amt} ${coin.symbol} arrived. The admin will add your chips.`);
+        notifyAdmin(d.club, `${d.username}'s ${amt} ${coin.symbol} is confirmed on the blockchain.`);
+      }
+      dirty.admin = true; save(); schedule();
+    }
+  } finally { depositCheckBusy = false; }
+}
+function pubDeposit(d) {
+  const coin = COINS[d.coin], net = netOf(coin);
+  // How fast: from when it was sent (wallet button) or signed (TRON) to when its block was made.
+  const start = d.via === 'wallet' ? d.sentAt : d.signedAt || d.seenAt || 0;
+  return {
+    id: d.id, username: d.username, coin: d.coin, symbol: coin.symbol, network: net.name, amount: d.amount,
+    received: fromUnits(d.received || '0', coin.decimals), hash: d.hash, from: d.from, via: d.via, status: d.status,
+    error: d.error || '', netError: d.netError || '', t: d.t, blockTime: d.blockTime || 0, seen: !!d.seenAt,
+    speed: d.blockTime && start ? Math.max(0, Math.round((d.blockTime - start) / 1000)) : null,
+    chips: d.chips || 0, by: d.creditedBy || '', explorer: net.explorer + d.hash, explorerName: net.explorerName
+  };
+}
+function myDeposit(admin, id) {
+  const d = db.deposits[String(id || '')];
+  if (!d || d.club !== admin.id) bad('That payment is gone.', 404);
+  return d;
+}
+
 function myPlayer(admin, uid) {
   const u = db.users[String(uid || '')];
   if (!u || u.role !== 'player' || u.club !== admin.id) bad('No such player.', 404);
@@ -319,10 +526,10 @@ function tableView(T, u) {
   };
 }
 function lobbyFor(u) {
-  const cid = clubOf(u), w = cid && db.clubs[cid] && db.clubs[cid].wallet;
+  const cid = clubOf(u), opts = cid && db.clubs[cid] ? payOptions(club(cid)) : [];
   return {
     me: pubUser(u),
-    deposit: w && w.address ? { address: w.address, network: w.network } : null,
+    deposit: opts.length ? { options: opts } : null,
     tables: openTables().filter(T => sameClub(u, T)).sort((a, b) => a.created - b.created).map(T => ({
       id: T.id, label: label(T), cfg: pubCfg(T.cfg), endsAt: T.endsAt, closing: !!T.closing,
       seated: T.state.seats.filter(Boolean).length, playing: E.live(T.state),
@@ -355,7 +562,8 @@ function overview(admin) {
       balanced: issued === wallets + tableChips + c.rake.total + (c.bjHouse || 0)
     },
     resets: c.resets.slice(-20).reverse(),
-    wallet: c.wallet,
+    wallets: c.wallets, coins: COIN_LIST,
+    deposits: Object.values(db.deposits).filter(d => d.club === cid).sort((a, b) => b.t - a.t).slice(0, 30).map(pubDeposit),
     users: users.sort((a, b) => a.username.localeCompare(b.username)).map(u => ({
       id: u.id, username: u.username, wallet: u.wallet, onTable: onTable[u.id] || 0, at: at[u.id] || [],
       disabled: u.disabled, created: u.created, lastLogin: u.lastLogin, online: [...clients].some(c => c.uid === u.id)
@@ -579,14 +787,66 @@ POST['/api/admin/users/delete'] = ({ user, body }) => {
   return { ok: true, withdrawn };
 };
 POST['/api/admin/wallet'] = ({ user, body }) => {
-  // Display only: players see this address in their lobby. Chips are still added by the admin.
-  const admin = needAdmin(user), c = club(admin.id);
-  const address = String(body.address || '').trim(), network = String(body.network || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-  if (address && !/^[A-Za-z0-9:_-]{20,120}$/.test(address)) bad("That doesn't look like a wallet address.");
-  if (/^0x/i.test(address) && !/^0x[0-9a-fA-F]{40}$/.test(address)) bad('An 0x address has exactly 40 characters after 0x. Check you copied all of it.');
-  c.wallet = { address, network: address ? network : '' };
+  // The addresses players can pay to, one per coin. Chips are still added by the admin.
+  const admin = needAdmin(user), c = club(admin.id), w = body.wallets && typeof body.wallets === 'object' ? body.wallets : {};
+  const next = {};
+  for (const [key, coin] of Object.entries(COINS)) {
+    const a = String(w[key] || '').trim();
+    if (!a) continue;
+    if (!validAddress(coin, a)) bad(`The ${coin.label} address isn't right. It ${ADDRESS_HELP[coin.kind]}.`);
+    next[key] = a;
+  }
+  c.wallets = next;
   dirty.lobby = true; dirty.admin = true; save(); schedule();
-  return { ok: true, wallet: c.wallet };
+  return { ok: true, wallets: c.wallets };
+};
+// Player: report a payment sent to one of the club's addresses (wallet button, or a pasted transaction ID).
+POST['/api/deposits'] = ({ user, body }) => {
+  const u = needPlayer(user), c = club(u.club), key = String(body.coin || ''), coin = COINS[key];
+  if (!coin || !c.wallets[key]) bad('Your club does not take that coin.');
+  const hash = normHash(coin, body.hash);
+  if (!hash) bad(coin.kind === 'evm' ? 'A transaction ID starts with 0x and has 64 characters after it.' : 'A transaction ID has 64 letters and numbers.');
+  if (Object.values(db.deposits).some(d => d.hash.toLowerCase() === hash.toLowerCase())) bad('That payment was already sent in.');
+  const units = toUnits(body.amount, coin.decimals);
+  if (units === null || units <= 0n) bad(`Enter how much ${coin.symbol} you sent.`);
+  const now = Date.now(), skew = Number.isFinite(+body.clientNow) && +body.clientNow > 0 ? now - +body.clientNow : 0;
+  const sentAt = Number.isFinite(+body.sentAt) && +body.sentAt > 0 ? Math.min(now, +body.sentAt + skew) : now;
+  const d = { id: 'd' + newId(), club: u.club, uid: u.id, username: u.username, coin: key, to: c.wallets[key], hash,
+    amount: fromUnits(units, coin.decimals), from: String(body.from || '').slice(0, 64).replace(/[^0-9A-Za-z]/g, ''),
+    via: body.via === 'wallet' ? 'wallet' : 'manual', t: now, sentAt, status: 'checking', received: '0' };
+  db.deposits[d.id] = d;
+  notifyAdmin(u.club, `${u.username} sent ${d.amount} ${coin.symbol}. Checking the blockchain…`);
+  dirty.admin = true; save(); schedule();
+  return { deposit: pubDeposit(d) };
+};
+GET['/api/deposits/mine'] = ({ user }) => {
+  const u = needPlayer(user);
+  return { items: Object.values(db.deposits).filter(d => d.uid === u.id).sort((a, b) => b.t - a.t).slice(0, 10).map(pubDeposit) };
+};
+POST['/api/admin/deposits/credit'] = ({ user, body }) => {
+  const admin = needAdmin(user), d = myDeposit(admin, body.id);
+  if (d.status === 'credited') bad('Chips were already added for this payment.');
+  const u = db.users[d.uid];
+  if (!u || u.role !== 'player' || u.club !== admin.id) bad('That player no longer exists.');
+  const amt = cents(body.chips), coin = COINS[d.coin];
+  club(admin.id).deposits += amt;
+  move(u, amt, 'deposit', { by: admin.username, note: `Crypto ${d.status === 'confirmed' ? fromUnits(d.received, coin.decimals) : d.amount} ${coin.symbol}` });
+  d.status = 'credited'; d.chips = amt; d.creditedBy = admin.username; d.creditedAt = Date.now();
+  notify(u.id, `${money(amt)} chips were added to your balance.`);
+  dirty.admin = true; save(); schedule();
+  return { ok: true };
+};
+POST['/api/admin/deposits/dismiss'] = ({ user, body }) => {
+  const d = myDeposit(needAdmin(user), body.id);
+  if (d.status === 'credited') bad('Chips were already added for this payment.');
+  d.status = 'dismissed'; dirty.admin = true; save(); schedule();
+  return { ok: true };
+};
+POST['/api/admin/deposits/recheck'] = ({ user, body }) => {
+  const d = myDeposit(needAdmin(user), body.id);
+  if (d.status === 'credited' || d.status === 'confirmed') bad('This payment is already confirmed.');
+  d.status = 'checking'; d.checkedAt = 0; d.error = ''; d.t = Date.now(); d.seenAt = 0; dirty.admin = true; save(); schedule();
+  return { ok: true };
 };
 POST['/api/admin/fees/reset'] = ({ user }) => {
   const admin = needAdmin(user), c = club(admin.id);
@@ -789,7 +1049,9 @@ function restartTables() {
   for (const [k, s] of Object.entries(db.sessions)) if (s.exp < Date.now()) delete db.sessions[k];
   flushDb();
 }
-function startTicking() { setInterval(() => {
+function startTicking() {
+  setInterval(() => { checkDeposits().catch(e => console.error('deposits', e)); }, 2000);
+  setInterval(() => {
   const now = Date.now();
   for (const T of openTables()) {
     const S = T.state, P = deckOf(T);
