@@ -196,7 +196,16 @@ function coinPublic(key, address) {
   if (k.kind === 'tron') o.token = k.token;
   return o;
 }
-function payOptions() { return Object.keys(COINS).filter(k => PAY_ADDRESSES[k]).map(k => coinPublic(k, PAY_ADDRESSES[k])); }
+// A QR code is only shown if its file holds exactly the address in PAY_ADDRESSES.
+const PAY_QR = {};
+for (const [k, file] of Object.entries({ 'eth': 'qr-evm.svg', 'usdt-eth': 'qr-evm.svg', 'btc': 'qr-btc.svg' })) {
+  try {
+    const m = /<desc>([^<]*)<\/desc>/.exec(fs.readFileSync(path.join(__dirname, 'public', file), 'utf8'));
+    if (m && m[1] === PAY_ADDRESSES[k]) PAY_QR[k] = '/' + file;
+    else console.warn(`QR code ${file} does not match the ${k} address; not showing it.`);
+  } catch (e) { /* no QR file */ }
+}
+function payOptions() { return Object.keys(COINS).filter(k => PAY_ADDRESSES[k]).map(k => Object.assign(coinPublic(k, PAY_ADDRESSES[k]), { qr: PAY_QR[k] || '' })); }
 for (const [k, a] of Object.entries(PAY_ADDRESSES)) if (!COINS[k] || !validAddress(COINS[k], a)) throw new Error(`Payment address for ${k} is not valid: ${a}`);
 function toUnits(str, dec) {
   const m = /^(\d{1,18})(?:\.(\d+))?$/.exec(String(str == null ? '' : str).trim());
@@ -907,7 +916,9 @@ const STATIC = {
   '/poker-192.png': ['poker-192.png', 'image/png', true], '/poker-512.png': ['poker-512.png', 'image/png', true], '/poker-maskable-512.png': ['poker-maskable-512.png', 'image/png', true],
   '/poker-touch-180.png': ['poker-touch-180.png', 'image/png', true], '/poker-64.png': ['poker-64.png', 'image/png', true],
   // Fixed paths some phones and browsers ask for on their own.
-  '/apple-touch-icon.png': ['poker-touch-180.png', 'image/png'], '/apple-touch-icon-precomposed.png': ['poker-touch-180.png', 'image/png'], '/favicon.ico': ['poker-64.png', 'image/png']
+  '/apple-touch-icon.png': ['poker-touch-180.png', 'image/png'], '/apple-touch-icon-precomposed.png': ['poker-touch-180.png', 'image/png'], '/favicon.ico': ['poker-64.png', 'image/png'],
+  // QR codes of the payment addresses (each file says which address it holds in its <desc>)
+  '/qr-evm.svg': ['qr-evm.svg', 'image/svg+xml', true], '/qr-btc.svg': ['qr-btc.svg', 'image/svg+xml', true]
 };
 function secHeaders(res) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");

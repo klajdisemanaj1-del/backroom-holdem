@@ -440,3 +440,7 @@ select.txt { appearance: none; -webkit-appearance: none; background-image: linea
 .wl-row span { font-size: 13px; color: var(--muted); }
 a.btn { display: block; text-align: center; text-decoration: none; color: var(--ink); }
 a.btn.gold { color: #fff; }
+
+.dep-qr { display: grid; justify-items: center; gap: 8px; margin: 4px 0 14px; }
+.dep-qr img { width: 200px; height: 200px; padding: 10px; background: #fff; border-radius: 14px; image-rendering: pixelated; }
+.dep-qr span { font-size: 13px; color: var(--muted); }

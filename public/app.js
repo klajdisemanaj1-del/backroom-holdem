@@ -183,6 +183,7 @@ function depositSheet() {
     : `<h4>After you send it</h4><p class="note">Paste the transaction ID (hash) from your wallet:</p>${hashForm}`;
   openSheet('deposit', `<h3>Deposit</h3>${tabs}
     <p class="dep-net"><b>${esc(o.symbol)}</b> on <b>${esc(o.network)}${o.kind === 'tron' ? ' (TRC20)' : ''}</b> only</p>
+    ${o.qr ? `<div class="dep-qr"><img src="${esc(o.qr)}" alt="QR code of the ${esc(o.symbol)} address" width="200" height="200"><span>Scan with your wallet app</span></div>` : ''}
     <div class="addr" id="dep-addr">${esc(o.address)}</div>
     <button class="btn" data-act="dep-copy">Copy address</button>
     <h4>Amount</h4>
