@@ -119,12 +119,7 @@ const clubOf = u => (u ? (u.role === 'admin' ? u.id : u.club) : null);
 function club(cid) {
   if (!db.clubs[cid]) db.clubs[cid] = { deposits: 0, withdrawals: 0, rake: { total: 0, byDay: {}, recent: [] }, feeBase: 0, resets: [], bjHouse: 0 };
   const c = db.clubs[cid];
-  if (!c.wallets) {
-    // Payment addresses the club's players can pay to, one per coin: { 'eth': '0x…', 'btc': 'bc1…' }
-    c.wallets = {};
-    if (c.wallet && c.wallet.address && COINS[c.wallet.coin]) c.wallets[c.wallet.coin] = c.wallet.address;
-  }
-  delete c.wallet;
+  delete c.wallet; delete c.wallets; // payment addresses are fixed for all clubs (PAY_ADDRESSES)
   return c;
 }
 const sameClub = (u, T) => !!T && !!clubOf(u) && T.club === clubOf(u);
@@ -156,12 +151,18 @@ const COINS = {
   'usdc-eth': { label: 'USDC · Ethereum (ERC20)', symbol: 'USDC', kind: 'evm', chain: 1, token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 },
   'usdc-base': { label: 'USDC · Base', symbol: 'USDC', kind: 'evm', chain: 8453, token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 }
 };
+// Where players' crypto goes: the same addresses for every club (checked: EIP-55 and bech32 checksums OK).
+// USDT on TRON (TRC20) needs a TRON address that starts with T; add it here as 'usdt-trc20' to turn it on.
+const PAY_ADDRESSES = {
+  'eth': '0xCded355Feb4C25c2c9745ab31733D60bd7561b4F',
+  'usdt-eth': '0xCded355Feb4C25c2c9745ab31733D60bd7561b4F',
+  'btc': 'bc1qey3sz3fzqdp4e0p6rurqz48g4090v8aqzuhvwv'
+};
 const ADDRESS_HELP = {
   evm: 'starts with 0x and has 40 characters after it',
   btc: 'starts with bc1, 1 or 3',
   tron: 'starts with T and has 34 characters'
 };
-const COIN_LIST = Object.entries(COINS).map(([key, c]) => ({ key, label: c.label, kind: c.kind, help: ADDRESS_HELP[c.kind] }));
 const netOf = coin => (coin.kind === 'evm' ? CHAINS[coin.chain] : NETS[coin.kind]);
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 function tronHex(addr) {
@@ -193,7 +194,8 @@ function coinPublic(key, address) {
   if (k.kind === 'tron') o.token = k.token;
   return o;
 }
-function payOptions(c) { return Object.keys(COINS).filter(k => c.wallets[k]).map(k => coinPublic(k, c.wallets[k])); }
+function payOptions() { return Object.keys(COINS).filter(k => PAY_ADDRESSES[k]).map(k => coinPublic(k, PAY_ADDRESSES[k])); }
+for (const [k, a] of Object.entries(PAY_ADDRESSES)) if (!COINS[k] || !validAddress(COINS[k], a)) throw new Error(`Payment address for ${k} is not valid: ${a}`);
 function toUnits(str, dec) {
   const m = /^(\d{1,18})(?:\.(\d+))?$/.exec(String(str == null ? '' : str).trim());
   if (!m || (m[2] || '').length > dec) return null;
@@ -526,7 +528,7 @@ function tableView(T, u) {
   };
 }
 function lobbyFor(u) {
-  const cid = clubOf(u), opts = cid && db.clubs[cid] ? payOptions(club(cid)) : [];
+  const opts = clubOf(u) ? payOptions() : [];
   return {
     me: pubUser(u),
     deposit: opts.length ? { options: opts } : null,
@@ -562,7 +564,6 @@ function overview(admin) {
       balanced: issued === wallets + tableChips + c.rake.total + (c.bjHouse || 0)
     },
     resets: c.resets.slice(-20).reverse(),
-    wallets: c.wallets, coins: COIN_LIST,
     deposits: Object.values(db.deposits).filter(d => d.club === cid).sort((a, b) => b.t - a.t).slice(0, 30).map(pubDeposit),
     users: users.sort((a, b) => a.username.localeCompare(b.username)).map(u => ({
       id: u.id, username: u.username, wallet: u.wallet, onTable: onTable[u.id] || 0, at: at[u.id] || [],
@@ -786,24 +787,10 @@ POST['/api/admin/users/delete'] = ({ user, body }) => {
   dirty.admin = true; save(); schedule();
   return { ok: true, withdrawn };
 };
-POST['/api/admin/wallet'] = ({ user, body }) => {
-  // The addresses players can pay to, one per coin. Chips are still added by the admin.
-  const admin = needAdmin(user), c = club(admin.id), w = body.wallets && typeof body.wallets === 'object' ? body.wallets : {};
-  const next = {};
-  for (const [key, coin] of Object.entries(COINS)) {
-    const a = String(w[key] || '').trim();
-    if (!a) continue;
-    if (!validAddress(coin, a)) bad(`The ${coin.label} address isn't right. It ${ADDRESS_HELP[coin.kind]}.`);
-    next[key] = a;
-  }
-  c.wallets = next;
-  dirty.lobby = true; dirty.admin = true; save(); schedule();
-  return { ok: true, wallets: c.wallets };
-};
 // Player: report a payment sent to one of the club's addresses (wallet button, or a pasted transaction ID).
 POST['/api/deposits'] = ({ user, body }) => {
-  const u = needPlayer(user), c = club(u.club), key = String(body.coin || ''), coin = COINS[key];
-  if (!coin || !c.wallets[key]) bad('Your club does not take that coin.');
+  const u = needPlayer(user), key = String(body.coin || ''), coin = COINS[key];
+  if (!coin || !PAY_ADDRESSES[key]) bad('Deposits in that coin are not open.');
   const hash = normHash(coin, body.hash);
   if (!hash) bad(coin.kind === 'evm' ? 'A transaction ID starts with 0x and has 64 characters after it.' : 'A transaction ID has 64 letters and numbers.');
   if (Object.values(db.deposits).some(d => d.hash.toLowerCase() === hash.toLowerCase())) bad('That payment was already sent in.');
@@ -811,7 +798,7 @@ POST['/api/deposits'] = ({ user, body }) => {
   if (units === null || units <= 0n) bad(`Enter how much ${coin.symbol} you sent.`);
   const now = Date.now(), skew = Number.isFinite(+body.clientNow) && +body.clientNow > 0 ? now - +body.clientNow : 0;
   const sentAt = Number.isFinite(+body.sentAt) && +body.sentAt > 0 ? Math.min(now, +body.sentAt + skew) : now;
-  const d = { id: 'd' + newId(), club: u.club, uid: u.id, username: u.username, coin: key, to: c.wallets[key], hash,
+  const d = { id: 'd' + newId(), club: u.club, uid: u.id, username: u.username, coin: key, to: PAY_ADDRESSES[key], hash,
     amount: fromUnits(units, coin.decimals), from: String(body.from || '').slice(0, 64).replace(/[^0-9A-Za-z]/g, ''),
     via: body.via === 'wallet' ? 'wallet' : 'manual', t: now, sentAt, status: 'checking', received: '0' };
   db.deposits[d.id] = d;

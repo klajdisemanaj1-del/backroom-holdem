@@ -695,10 +695,7 @@ function renderAdminShell() {
   const t = App.admin.tab;
   const body = {
     overview: `<div id="ov-req" class="list"></div><div id="ov-dep" class="list"></div><div class="tiles" id="ov-tiles"></div><h3 class="sect">Open tables</h3><div id="ov-tables" class="list"></div>
-      <div class="panel"><h2>Payment addresses</h2><p class="note">Fill in the coins you take; leave the rest empty. Players pay from their Deposit screen, payments are checked on the blockchain and listed above, and you add the chips.</p>
-        <form id="wl-form" class="list"><div id="wl-rows" class="list"></div>
-          <button class="btn" type="submit">Save</button>
-        </form></div>`,
+`,
     players: `<form id="np-form" class="panel"><h2>New player</h2>
         <div class="two"><input class="txt" id="np-user" placeholder="Username" autocapitalize="none" spellcheck="false" autocomplete="off" aria-label="Username">
         <input class="txt" id="np-pass" placeholder="Password" autocomplete="new-password" aria-label="Password"></div>
@@ -730,10 +727,7 @@ function fillAdmin() {
     setHTML($('#ov-tiles'), tile('In player balances', money(T.wallets)) + tile('On tables', money(T.tables)) + tile('Fees today', money(T.today), 'gold') +
       tile(T.lastReset ? 'Fees since reset' : 'Fees all time', money(T.rake), 'gold') + (T.oldBj ? tile('Old blackjack (house)', signed(T.oldBj)) : '') + tile('Chips issued (net)', money(T.issued)) +
       `<div class="tile ${T.balanced ? 'ok' : 'no'}"><span class="k">Books</span><span class="v">${T.balanced ? 'Balanced ✓' : 'Mismatch'}</span><span class="k">Issued = balances + tables + all fees ever${T.oldBj ? ' + old blackjack' : ''}</span></div>`);
-    const wf = $('#wl-form');
     const focusIn = el => { const fa = document.activeElement; return !!(el && fa && /^(INPUT|SELECT|TEXTAREA)$/.test(fa.tagName) && el.contains(fa)); };
-    if (wf && !focusIn(wf) && !wf.dataset.dirty) setHTML($('#wl-rows'), d.coins.map(c => `<label class="wl-row"><span>${esc(c.label)}</span>
-      <input class="txt" data-coin="${esc(c.key)}" value="${esc(d.wallets[c.key] || '')}" placeholder="Address that ${esc(c.help)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>`).join(''));
     const dep = $('#ov-dep');
     if (dep && !focusIn(dep)) setHTML(dep, d.deposits.length ? '<h3 class="sect">Crypto payments</h3>' + d.deposits.slice(0, 15).map(depRowAdmin).join('') : '');
     const open = d.tables.filter(x => x.status === 'open');
@@ -977,7 +971,6 @@ document.addEventListener('input', e => {
     }
   }
 });
-document.addEventListener('input', e => { const f = e.target.closest && e.target.closest('#wl-form'); if (f) f.dataset.dirty = '1'; });
 document.addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
@@ -989,12 +982,6 @@ document.addEventListener('submit', async e => {
   if (f.id === 'np-form') {
     const body = { username: $('#np-user').value.trim(), password: $('#np-pass').value, chips: $('#np-chips').value || 0 };
     if (await adminDo('/api/admin/users', body, `Created ${body.username}`)) { $('#np-user').value = ''; $('#np-pass').value = ''; $('#np-chips').value = ''; }
-  }
-  if (f.id === 'wl-form') {
-    const wallets = {};
-    f.querySelectorAll('[data-coin]').forEach(i => { if (i.value.trim()) wallets[i.dataset.coin] = i.value.trim(); });
-    const n = Object.keys(wallets).length;
-    if (await adminDo('/api/admin/wallet', { wallets }, n ? `Saved ${n} address${n > 1 ? 'es' : ''}. Players can pay from their lobby.` : 'Payment addresses removed.')) delete f.dataset.dirty;
   }
   if (f.id === 'nt-form') {
     const bl = BLINDS[NT.blinds];
