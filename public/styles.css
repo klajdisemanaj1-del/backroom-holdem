@@ -438,3 +438,5 @@ select.txt { appearance: none; -webkit-appearance: none; background-image: linea
 .dep-item .nm small { color: var(--muted); font-weight: 500; }
 .wl-row { display: grid; gap: 6px; }
 .wl-row span { font-size: 13px; color: var(--muted); }
+a.btn { display: block; text-align: center; text-decoration: none; color: var(--ink); }
+a.btn.gold { color: #fff; }

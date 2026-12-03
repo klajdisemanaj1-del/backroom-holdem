@@ -187,9 +187,11 @@ function normHash(coin, h) {
   h = h.replace(/^0x/i, '');
   return /^[0-9a-fA-F]{64}$/.test(h) ? h.toLowerCase() : null;
 }
+const TRUST_SLIP = { 1: 60, 56: 20000714, 8453: 8453, btc: 0, tron: 195 };
 function coinPublic(key, address) {
-  const k = COINS[key], net = netOf(k);
-  const o = { key, address, label: k.label, symbol: k.symbol, kind: k.kind, decimals: k.decimals, network: net.name };
+  const k = COINS[key], net = netOf(k), slip = TRUST_SLIP[k.kind === 'evm' ? k.chain : k.kind];
+  const o = { key, address, label: k.label, symbol: k.symbol, kind: k.kind, decimals: k.decimals, network: net.name,
+    trustAsset: `c${slip}${k.token ? '_t' + k.token : ''}` };
   if (k.kind === 'evm') Object.assign(o, { token: k.token, chainId: k.chain, chainHex: net.hex, chainName: net.name, nativeCurrency: net.native, rpcUrls: [net.rpc[0]], explorer: net.explorer, trustId: net.trustId });
   if (k.kind === 'tron') o.token = k.token;
   return o;

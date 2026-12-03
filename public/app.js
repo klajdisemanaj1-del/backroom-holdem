@@ -149,6 +149,11 @@ function renderDeposit() {
   setHTML(box, d ? `<button class="gcard dep" data-act="deposit"><span class="gi">${WALLET_ICON}</span>
     <span class="gt">Deposit<small>Send crypto to add chips</small></span><span class="gp">Show</span></button>` : '');
 }
+function trustLink(o, amount) {
+  const q = new URLSearchParams({ asset: o.trustAsset, address: o.address });
+  if (toUnits(amount, o.decimals)) q.set('amount', amount);
+  return 'https://link.trustwallet.com/send?' + q.toString();
+}
 function depOpt() {
   const opts = (App.lobby && App.lobby.deposit && App.lobby.deposit.options) || [];
   return opts.find(o => o.key === App.depCoin) || opts[0] || null;
@@ -160,24 +165,22 @@ function depositSheet() {
   const tabs = dep.options.length > 1 ? `<div class="dep-tabs">${dep.options.map(x => `<button class="chipbtn" data-act="dep-coin" data-k="${esc(x.key)}" aria-pressed="${x.key === o.key}">${esc(x.symbol)}<small>${esc(x.network)}</small></button>`).join('')}</div>` : '';
   const hashForm = `<input class="txt" id="dep-hash" placeholder="Transaction ID" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Transaction ID">
     <button class="btn" data-act="dep-hash">I've sent it</button>`;
-  let pay = '', manual = '';
-  if (o.kind === 'evm') {
-    const here = location.origin + location.pathname + '#deposit';
+  // With a wallet inside the browser (MetaMask / Trust Wallet's browser): pay with one tap and it reports itself.
+  // Otherwise: Trust Wallet's payment link fills in the address and amount, and the player pastes the transaction ID.
+  const injected = o.kind === 'evm' && window.ethereum;
+  const tron = o.kind === 'tron' && window.tronWeb && window.tronWeb.defaultAddress && window.tronWeb.defaultAddress.base58;
+  let pay;
+  if (injected) pay = `<button class="btn gold" data-act="dep-send">Send with wallet</button>`;
+  else if (tron) pay = `<button class="btn gold" data-act="dep-tron">Send with TronLink</button>`;
+  else {
     const mm = `https://metamask.app.link/dapp/${location.host}${location.pathname}#deposit`;
-    const trust = `https://link.trustwallet.com/open_url?coin_id=${o.trustId}&url=${encodeURIComponent(here)}`;
-    pay = window.ethereum ? `<button class="btn gold" data-act="dep-send">Send with wallet</button>`
-      : `<p class="note">To pay straight from the app, open it inside your wallet app, log in there, and tap Send:</p>
-        <div class="two"><a class="btn" href="${esc(mm)}">Open in MetaMask</a><a class="btn" href="${esc(trust)}">Open in Trust Wallet</a></div>`;
-    manual = `<details class="dep-manual"><summary>Sent it from another wallet or an exchange?</summary>
-      <p class="note">Enter the amount above, paste the transaction ID (hash) and tap the button.</p>${hashForm}</details>`;
-  } else {
-    if (o.kind === 'btc') pay = `<button class="btn gold" data-act="dep-btc">Open my Bitcoin wallet</button>
-      <p class="note">Opens your Bitcoin wallet with this address and amount filled in.</p>`;
-    else pay = window.tronWeb && window.tronWeb.defaultAddress && window.tronWeb.defaultAddress.base58
-      ? `<button class="btn gold" data-act="dep-tron">Send with TronLink</button>`
-      : `<p class="note">Send it from your TRON wallet or exchange (Trust Wallet, TronLink, Binance…) and choose the <b>TRC20</b> network.</p>`;
-    manual = `<h4>After you send it</h4><p class="note">Paste the transaction ID (hash) from your wallet:</p>${hashForm}`;
+    pay = `<a class="btn gold" id="dep-trust" href="${esc(trustLink(o, ''))}">Pay with Trust Wallet</a>
+      <p class="note">Opens Trust Wallet with this address and amount filled in. Using another wallet or an exchange? Copy the address above.${o.kind === 'evm' ? ` With MetaMask, <a href="${esc(mm)}">open this app inside MetaMask</a> to pay in one tap.` : ''}</p>`;
   }
+  const manual = injected || tron
+    ? `<details class="dep-manual"><summary>Sent it from another wallet or an exchange?</summary>
+      <p class="note">Enter the amount above, paste the transaction ID (hash) and tap the button.</p>${hashForm}</details>`
+    : `<h4>After you send it</h4><p class="note">Paste the transaction ID (hash) from your wallet:</p>${hashForm}`;
   openSheet('deposit', `<h3>Deposit</h3>${tabs}
     <p class="dep-net"><b>${esc(o.symbol)}</b> on <b>${esc(o.network)}${o.kind === 'tron' ? ' (TRC20)' : ''}</b> only</p>
     <div class="addr" id="dep-addr">${esc(o.address)}</div>
@@ -247,10 +250,6 @@ function sendTron() {
     const txid = await contract.transfer(o.address, a.units.toString()).send({ feeLimit: 100000000 });
     await reportPayment(o, txid, a.amount, tw.defaultAddress.base58);
   });
-}
-function openBtcWallet() {
-  const o = depOpt(), amount = $('#dep-amt').value.trim().replace(',', '.');
-  location.href = `bitcoin:${o.address}${toUnits(amount, 8) ? `?amount=${amount}` : ''}`;
 }
 async function reportHash() {
   const o = depOpt(), amount = $('#dep-amt').value.trim().replace(',', '.');
@@ -920,7 +919,6 @@ document.addEventListener('click', async e => {
     case 'dep-coin': App.depCoin = b.dataset.k; depositSheet(); break;
     case 'dep-send': sendWithWallet(); break;
     case 'dep-tron': sendTron(); break;
-    case 'dep-btc': openBtcWallet(); break;
     case 'dep-hash': reportHash(); break;
     case 'dep-credit': {
       const x = App.admin.data && App.admin.data.deposits.find(z => z.id === b.dataset.id);
@@ -970,6 +968,9 @@ document.addEventListener('input', e => {
       lab.textContent = { size: `${v} max`, turn: `${v} sec`, anteBB: v ? `${v} Big Blind` : 'None', fee: `${v}%`, capBB: v ? `${v} x Big Blind` : 'No cap', hours: `${v} hour${v === 1 ? '' : 's'}` }[k] || v;
     }
   }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'dep-amt' && $('#dep-trust')) $('#dep-trust').href = trustLink(depOpt(), e.target.value.trim().replace(',', '.'));
 });
 document.addEventListener('submit', async e => {
   e.preventDefault();
