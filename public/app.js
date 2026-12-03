@@ -134,8 +134,36 @@ function renderLobby() {
   const L = App.lobby;
   if (!L) { setHTML($('#l-tables'), '<p class="empty">Loading tables…</p>'); return; }
   renderInstall();
+  renderDeposit();
   setHTML($('#l-tables'), L.tables.length ? L.tables.map(t => tableCardHTML(t)).join('')
     : '<p class="empty">No tables are open right now. The admin opens them.</p>');
+}
+
+/* ---------- Deposit address (display only) ---------- */
+const WALLET_ICON = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#ff4d61" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H18v3"/><path d="M3 7.5V18a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-3"/><path d="M3 7.5A1.5 1.5 0 0 0 4.5 9H20a1 1 0 0 1 1 1v3h-4a2 2 0 0 0 0 4h4"/></svg>';
+function renderDeposit() {
+  const box = $('#l-deposit'), d = App.lobby && App.lobby.deposit;
+  if (!box) return;
+  setHTML(box, d ? `<button class="gcard dep" data-act="deposit"><span class="gi">${WALLET_ICON}</span>
+    <span class="gt">Deposit<small>Send crypto to add chips</small></span><span class="gp">Show</span></button>` : '');
+}
+function depositSheet() {
+  const d = App.lobby && App.lobby.deposit;
+  if (!d) return;
+  const net = d.network || (/^0x/i.test(d.address) ? 'Ethereum-style (0x) address. Ask the admin which network to use.' : 'Ask the admin which network to use.');
+  openSheet('deposit', `<h3>Deposit</h3>
+    <p class="note">Send to this address:</p>
+    <div class="addr" id="dep-addr">${esc(d.address)}</div>
+    <p class="dep-net"><b>Network:</b> ${esc(net)}</p>
+    <button class="btn gold" data-act="dep-copy">Copy address</button>
+    <p class="note">After you send, message your admin with the amount and your username (<b>${esc(App.user.username)}</b>). They add the chips to your balance.</p>
+    <p class="note warn">Only send on the network shown. Money sent on a different network can be lost.</p>
+    <button class="btn" data-act="close-sheet">Close</button>`);
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back below */ }
+  const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* no copy */ } ta.remove(); return ok;
 }
 
 /* ---------- Install as an app ---------- */
@@ -526,7 +554,13 @@ function renderAdminShell() {
   renderAdminTabs();
   const t = App.admin.tab;
   const body = {
-    overview: `<div id="ov-req" class="list"></div><div class="tiles" id="ov-tiles"></div><h3 class="sect">Open tables</h3><div id="ov-tables" class="list"></div>`,
+    overview: `<div id="ov-req" class="list"></div><div class="tiles" id="ov-tiles"></div><h3 class="sect">Open tables</h3><div id="ov-tables" class="list"></div>
+      <div class="panel"><h2>Deposit wallet</h2><p class="note">Players in your club see this address in their lobby with a Copy button. Nothing is credited automatically: you still add their chips.</p>
+        <form id="wl-form" class="list">
+          <input class="txt" id="wl-addr" placeholder="Wallet address (0x…)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Wallet address">
+          <input class="txt" id="wl-net" placeholder="Coin and network, e.g. USDT · BNB Smart Chain (BEP20)" maxlength="60" aria-label="Coin and network">
+          <button class="btn" type="submit">Save</button>
+        </form></div>`,
     players: `<form id="np-form" class="panel"><h2>New player</h2>
         <div class="two"><input class="txt" id="np-user" placeholder="Username" autocapitalize="none" spellcheck="false" autocomplete="off" aria-label="Username">
         <input class="txt" id="np-pass" placeholder="Password" autocomplete="new-password" aria-label="Password"></div>
@@ -558,6 +592,8 @@ function fillAdmin() {
     setHTML($('#ov-tiles'), tile('In player balances', money(T.wallets)) + tile('On tables', money(T.tables)) + tile('Fees today', money(T.today), 'gold') +
       tile(T.lastReset ? 'Fees since reset' : 'Fees all time', money(T.rake), 'gold') + (T.oldBj ? tile('Old blackjack (house)', signed(T.oldBj)) : '') + tile('Chips issued (net)', money(T.issued)) +
       `<div class="tile ${T.balanced ? 'ok' : 'no'}"><span class="k">Books</span><span class="v">${T.balanced ? 'Balanced ✓' : 'Mismatch'}</span><span class="k">Issued = balances + tables + all fees ever${T.oldBj ? ' + old blackjack' : ''}</span></div>`);
+    const wf = $('#wl-form');
+    if (wf && !wf.contains(document.activeElement) && !wf.dataset.dirty) { $('#wl-addr').value = d.wallet.address; $('#wl-net').value = d.wallet.network; }
     const open = d.tables.filter(x => x.status === 'open');
     setHTML($('#ov-tables'), open.length ? open.map(adminTableRow).join('') : '<p class="empty">No open tables. Start one in Tables.</p>');
   }
@@ -743,6 +779,8 @@ document.addEventListener('click', async e => {
       if (await adminDo('/api/admin/users/password', { uid: App.admin.player, password: $('#ps-pass').value }, 'Password changed. They need to log in again.')) $('#ps-pass').value = '';
       break;
     case 'p-disable': adminDo('/api/admin/users/disable', { uid: App.admin.player, disabled: b.dataset.v === '1' }, b.dataset.v === '1' ? 'Account disabled' : 'Account enabled'); break;
+    case 'deposit': depositSheet(); break;
+    case 'dep-copy': toast(await copyText(App.lobby.deposit.address) ? 'Address copied' : 'Press and hold the address to copy it'); break;
     case 'p-delete': {
       const u = App.admin.data && App.admin.data.users.find(x => x.id === App.admin.player);
       if (!u || !confirmTap(b, `Tap again to delete ${u.username}`)) break;
@@ -782,6 +820,7 @@ document.addEventListener('input', e => {
     }
   }
 });
+document.addEventListener('input', e => { const f = e.target.closest && e.target.closest('#wl-form'); if (f) f.dataset.dirty = '1'; });
 document.addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
@@ -793,6 +832,10 @@ document.addEventListener('submit', async e => {
   if (f.id === 'np-form') {
     const body = { username: $('#np-user').value.trim(), password: $('#np-pass').value, chips: $('#np-chips').value || 0 };
     if (await adminDo('/api/admin/users', body, `Created ${body.username}`)) { $('#np-user').value = ''; $('#np-pass').value = ''; $('#np-chips').value = ''; }
+  }
+  if (f.id === 'wl-form') {
+    const address = $('#wl-addr').value.trim();
+    if (await adminDo('/api/admin/wallet', { address, network: $('#wl-net').value }, address ? 'Saved. Players see it in their lobby.' : 'Deposit wallet removed.')) delete f.dataset.dirty;
   }
   if (f.id === 'nt-form') {
     const bl = BLINDS[NT.blinds];

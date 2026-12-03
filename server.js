@@ -117,7 +117,9 @@ const pubUser = u => ({ id: u.id, username: u.username, role: u.role, wallet: u.
 const clubOf = u => (u ? (u.role === 'admin' ? u.id : u.club) : null);
 function club(cid) {
   if (!db.clubs[cid]) db.clubs[cid] = { deposits: 0, withdrawals: 0, rake: { total: 0, byDay: {}, recent: [] }, feeBase: 0, resets: [], bjHouse: 0 };
-  return db.clubs[cid];
+  const c = db.clubs[cid];
+  if (!c.wallet) c.wallet = { address: '', network: '' }; // deposit address the club's players see
+  return c;
 }
 const sameClub = (u, T) => !!T && !!clubOf(u) && T.club === clubOf(u);
 function myPlayer(admin, uid) {
@@ -317,8 +319,10 @@ function tableView(T, u) {
   };
 }
 function lobbyFor(u) {
+  const cid = clubOf(u), w = cid && db.clubs[cid] && db.clubs[cid].wallet;
   return {
     me: pubUser(u),
+    deposit: w && w.address ? { address: w.address, network: w.network } : null,
     tables: openTables().filter(T => sameClub(u, T)).sort((a, b) => a.created - b.created).map(T => ({
       id: T.id, label: label(T), cfg: pubCfg(T.cfg), endsAt: T.endsAt, closing: !!T.closing,
       seated: T.state.seats.filter(Boolean).length, playing: E.live(T.state),
@@ -351,6 +355,7 @@ function overview(admin) {
       balanced: issued === wallets + tableChips + c.rake.total + (c.bjHouse || 0)
     },
     resets: c.resets.slice(-20).reverse(),
+    wallet: c.wallet,
     users: users.sort((a, b) => a.username.localeCompare(b.username)).map(u => ({
       id: u.id, username: u.username, wallet: u.wallet, onTable: onTable[u.id] || 0, at: at[u.id] || [],
       disabled: u.disabled, created: u.created, lastLogin: u.lastLogin, online: [...clients].some(c => c.uid === u.id)
@@ -572,6 +577,16 @@ POST['/api/admin/users/delete'] = ({ user, body }) => {
   delete db.users[u.id];
   dirty.admin = true; save(); schedule();
   return { ok: true, withdrawn };
+};
+POST['/api/admin/wallet'] = ({ user, body }) => {
+  // Display only: players see this address in their lobby. Chips are still added by the admin.
+  const admin = needAdmin(user), c = club(admin.id);
+  const address = String(body.address || '').trim(), network = String(body.network || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (address && !/^[A-Za-z0-9:_-]{20,120}$/.test(address)) bad("That doesn't look like a wallet address.");
+  if (/^0x/i.test(address) && !/^0x[0-9a-fA-F]{40}$/.test(address)) bad('An 0x address has exactly 40 characters after 0x. Check you copied all of it.');
+  c.wallet = { address, network: address ? network : '' };
+  dirty.lobby = true; dirty.admin = true; save(); schedule();
+  return { ok: true, wallet: c.wallet };
 };
 POST['/api/admin/fees/reset'] = ({ user }) => {
   const admin = needAdmin(user), c = club(admin.id);

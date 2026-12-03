@@ -405,3 +405,11 @@ button.ritem:hover { border-color: #4a3d41; }
 
 /* Second tap needed on dangerous buttons */
 .btn.armed { background: var(--red); border-color: var(--red); color: #fff; }
+
+/* ---------- Deposit card + sheet ---------- */
+#l-deposit:empty { display: none; }
+#l-deposit { margin-bottom: 14px; }
+.addr { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 16px; line-height: 1.5; word-break: break-all;
+  padding: 14px 16px; border-radius: 12px; background: #0b0a0c; border: 1px solid var(--line); color: var(--ink); user-select: all; -webkit-user-select: all; }
+.dep-net { margin: 10px 0 14px; color: var(--muted); font-size: 14px; }
+.dep-net b { color: var(--ink); }
